@@ -68,6 +68,43 @@ Nothing else is done to a Chromebook, a user account, or an OU.
     Linux (Fedora)    chromebooktoggle-X.Y-1.x86_64.rpm
     Linux portable    ChromebookToggle-X.Y-Linux.tar.gz
 
+  ON WINDOWS, USE THE INSTALLER - WHY
+    A program is only as safe as the folder it runs from. C:\Program Files
+    ("all users") can be changed only by administrators, and
+    %LOCALAPPDATA%\Programs ("just me") only by you. A folder made at the
+    top of C: (C:\GAM7, C:\Tools...) can be changed by every signed-in user
+    (Windows gives Authenticated Users permission to change it), and a
+    shared network folder by anyone who can write to the share.
+    This tool runs GAM, which acts as your Google Workspace administrator.
+    Anyone who can change the folder this tool or GAM runs from can replace
+    the program, or add a file it loads at start (a portable copy loads
+    Python from its _internal folder) - the next person who opens it runs
+    their code with GAM's Google sign-in. They could also edit settings.ini
+    in that folder (for example to offer Deprovision).
+    Portable is still fine in a folder only you can change (your profile, a
+    USB drive you keep).
+
+  THE FOLDER WARNING (1.7, Windows)
+    A moment after it starts, the tool checks (read-only) whether other
+    people can change the folder the tool or GAM (gam_path) runs from. With
+    GAM's own installer that is C:\GAM7 today, so expect the warning for
+    GAM (the GAM team is moving it to C:\Program Files\GAM7 - GAM issue
+    #2091). The window names the folder and the group:
+      How to fix...        two ways: install with Setup.exe (for GAM: a
+                           folder only administrators can change, then
+                           update gam_path), or keep the folder and secure
+                           it - five icacls commands for a Command Prompt
+                           opened with "Run as administrator" ("Copy the
+                           commands" button).
+      Remind me next time  closes the window.
+      Don't warn me about these folders
+                           accept the risk for these folders; a different
+                           folder still warns.
+    Help > Warn at startup about folders other people can change: on/off for
+    good. Help > Check for folders other people can change...: any time.
+    Both choices are kept per person in state.ini (next to the logs), never
+    in settings.ini.
+
   WINDOWS INSTALLER
     1. Double-click ChromebookToggle-X.Y-Setup.exe and follow the wizard.
        Choose "all users" (needs administrator approval; installs to
@@ -372,6 +409,11 @@ Nothing else is done to a Chromebook, a user account, or an OU.
         lives on this PC.
       Fix: install/verify GAM7 on this PC, or edit settings.ini's gam_path
       to point at the correct location, then restart the tool.
+
+  "A folder other people can change" (a window at startup, Windows):
+      - Other people who sign in to this PC can change the folder this tool
+        or GAM runs from. See section 3, THE FOLDER WARNING; "How to fix..."
+        in that window shows what to do.
 
   GAM says "Reauthentication is needed", "invalid_grant" or "No Client Access
   allowed":

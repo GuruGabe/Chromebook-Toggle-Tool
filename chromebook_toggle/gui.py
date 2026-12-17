@@ -76,6 +76,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from . import folder_ui  # 1.7: folders other people can change (see folder_check.py)
 from . import (actions, config, dialogs, gam_calls, gam_runner, gam_signin, policy, serials,
                sheet_url, signin_ui, update_ui, version)
 
@@ -122,6 +123,10 @@ class ChromebookToggleApp(tk.Frame):
         # The "GAM sign-in" window (renew GAM's Google sign-in without a
         # command line) - see signin_ui.py / gam_signin.py.
         self.signin = signin_ui.SigninController(root, self.settings)
+
+        # 1.7: the warning when this app or GAM runs from a folder other
+        # people can change (Windows) - see folder_ui.py / folder_check.py.
+        self.folders = folder_ui.FolderController(root, self.settings, locations)
 
         # tk.StringVar objects back the radio buttons and entry fields on
         # the input screen. These are only ever read/written on the main
@@ -183,6 +188,9 @@ class ChromebookToggleApp(tk.Frame):
         # the window appears so it never delays the first screen, and says
         # nothing unless an update exists (see update_ui.py).
         self.root.after(2000, self.updates.auto_check)
+        # 1.7: the folder check, just after (quiet unless a folder other
+        # people can change is found).
+        self.root.after(2500, self.folders.auto_check)
 
     # ------------------------------------------------------------------
     # Help menu: update check, logs folder, About
@@ -196,6 +204,9 @@ class ChromebookToggleApp(tk.Frame):
         help_menu.add_command(label="Check for updates now", command=self.updates.check_now)
         help_menu.add_command(label="Open the logs folder", command=self._open_logs_folder)
         help_menu.add_separator()
+        # 1.7 (Windows only - adds nothing elsewhere): check now, and the
+        # startup warning on / off.
+        self.folders.add_menu_items(help_menu)
         help_menu.add_command(label="About " + APP_TITLE, command=self._show_about)
         menubar.add_cascade(label="Help", menu=help_menu)
         self.root.config(menu=menubar)

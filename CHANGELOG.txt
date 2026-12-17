@@ -163,4 +163,28 @@ CHANGELOG - Chromebook Toggle Tool
     switch. Help > About shows whether the setting came from the policy or
     settings.ini.
   - NEW: 42 more automated tests (320 in total).
+
+12-17-2026 - v1.7 A warning when the app or GAM runs from a folder others can change
+  - NEW (Windows): a moment after the app starts, it checks whether other
+    people who sign in to the computer (Everyone, Authenticated Users, Users,
+    Domain Users...) can change the folder the app or GAM (gam_path) runs
+    from - for example C:\GAM7, which every signed-in user can change.
+    Anyone who can could swap in their own program, which would then run with
+    GAM's Google administrator sign-in, or edit settings.ini (for example to
+    offer Deprovision). The app only reads the permissions; it never changes
+    them.
+  - The window names the folder and the group. How to fix... shows two ways:
+    install with Setup.exe (Program Files), or secure the folder with five
+    icacls commands (Copy the commands button; Command Prompt as
+    administrator). Remind me next time; Don't warn me about these folders (a
+    different folder still warns); Help -> Warn at startup about folders other
+    people can change (off / on for good); Help -> Check for folders other
+    people can change... (any time). The choices are kept per person in
+    state.ini, never in settings.ini.
+  - CHANGED: state.ini is read and written as UTF-8 and every save keeps the
+    file's other values (it held only the last update check before).
+  - README: why the Setup.exe install is the safer choice on Windows.
+  - The check (folder_safety.py) is the same file GAMGUI and M365GUI use.
+  - NEW: automated tests for the check (including real permissions on a test
+    folder on Windows) and for what it shows and remembers.
 ================================================================================

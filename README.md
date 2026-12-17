@@ -123,7 +123,10 @@ Start Menu entry and an optional desktop shortcut, and shows up in Windows'
 is never overwritten by an upgrade.
 
 **Windows portable zip:** unzip it and keep the whole `ChromebookToggle`
-folder together (the `.exe` needs the `_internal` folder next to it).
+folder together (the `.exe` needs the `_internal` folder next to it). Keep it
+in a folder only you can change - **not** a folder made at the top of `C:` or a
+shared network folder; see
+[Why the installer](#why-the-installer-is-the-safer-choice-on-windows).
 
 **Installing without clicking through the wizard (IT)** - the Windows
 installer takes the usual Inno Setup switches plus a few of its own:
@@ -168,6 +171,62 @@ about an unrecognized publisher (choose **More info -> Run anyway**) and macOS
 asks you to approve the app once (see [macOS Gatekeeper](#macos-gatekeeper)).
 
 Prefer to build it yourself? See [Running and building from source](#running-and-building-from-source-windows-macos-linux).
+
+### Why the installer is the safer choice on Windows
+
+**Use `ChromebookToggle-X.Y-Setup.exe` on Windows.** A program is only as safe
+as the folder it runs from:
+
+- `C:\Program Files` (Setup.exe, *install for all users*) can be changed only by
+  administrators;
+- `%LOCALAPPDATA%\Programs` (Setup.exe, *just me*) can be changed only by you;
+- a folder made at the top of `C:` (such as `C:\GAM7` or `C:\Tools`) can be
+  changed by **every person who signs in to the computer** - Windows gives
+  *Authenticated Users* permission to change a folder made there. A shared
+  network folder can be changed by whoever can write to the share.
+
+**Why that matters here.** This app runs GAM, and GAM acts as your Google
+Workspace administrator. Anyone who can change the folder the app (or GAM)
+runs from can replace the program, or add a file it loads when it starts (a
+portable copy loads Python from the `_internal` folder next to it). Nothing
+looks different; the next time someone opens it, their code runs with that
+person's Windows rights and GAM's Google sign-in. They could also edit
+`settings.ini`, which sits in the app's folder and decides, for example,
+whether the permanent **Deprovision** action is offered.
+
+| | Setup.exe | Portable zip |
+|---|---|---|
+| Where it lives | `C:\Program Files\ChromebookToggle` (all users) or your `%LOCALAPPDATA%\Programs` (just me) | wherever you unzip it - safe only in a folder only you can change |
+| `settings.ini` | only administrators can edit it (all users) | anyone who can change the folder |
+| Audit logs | each person's own app-data folder | next to the app |
+| Updates | runs the new Setup.exe, checked against the release's SHA-256 | replaces the files in place |
+| Uninstall | Windows' *Installed apps* list | delete the folder |
+
+**Portable is still fine** in a folder only you can change (your profile, a USB
+drive you keep) - not in a folder made at the top of `C:` or a shared folder.
+
+**The app tells you (1.7).** On Windows the app checks, a moment after it
+starts, whether other people can change the folder **the app** or **GAM**
+(`gam_path`) runs from. GAM's own installer still uses `C:\GAM7`, so with a
+default GAM install expect the warning for GAM (the GAM team is moving it to
+`C:\Program Files\GAM7` - [GAM issue #2091](https://github.com/GAM-team/GAM/issues/2091)).
+The window names the folder and the group (for example *Authenticated Users*):
+
+- **How to fix...** shows two ways: install with Setup.exe (for GAM, a folder
+  only administrators can change, then update `gam_path`), **or** keep the folder
+  and secure it yourself - five `icacls` commands to paste into a Command Prompt
+  opened with *Run as administrator* (**Copy the commands** puts them on the
+  clipboard). They make Administrators the owner, give SYSTEM and Administrators
+  full control and everyone else read-and-run only.
+- **Remind me next time** closes the window.
+- **Don't warn me about these folders** - you accept the risk for these folders;
+  a different folder still warns.
+- **Help -> Warn at startup about folders other people can change** turns the
+  warning off (or back on) for good; **Help -> Check for folders other people
+  can change...** checks any time. Both choices are kept per person (next to
+  the update-check note), never in `settings.ini`.
+
+The app only *reads* folder permissions; it never changes them.
 
 ### Step 3 - First launch
 
@@ -326,6 +385,11 @@ updater, so install 1.4 or newer by hand once.
   code - see [What it actually does](#what-it-actually-does) above.
 - **Test with one device first** when setting this up in a new
   environment, the same way you would test any new admin tool.
+- **Run it (and GAM) from a folder only administrators can change (1.7).**
+  Anyone who can change the folder can swap in their own program or edit
+  `settings.ini`. Use the Setup.exe install; the app warns at startup when a
+  folder is open to other people - see
+  [Why the installer](#why-the-installer-is-the-safer-choice-on-windows).
 
 ---
 

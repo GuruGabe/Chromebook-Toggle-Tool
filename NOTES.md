@@ -1,6 +1,6 @@
 # Chromebook Toggle Tool - Development Notes
 
-## Status (v1.6)
+## Status (v1.7)
 
 - Small Python/tkinter application, standard library only, packaged with
   PyInstaller for Windows, macOS and Linux.
@@ -39,7 +39,23 @@
   be confirmed by watching real output, against a live GAM7 install - not
   assumed from memory or general documentation.
 
+- 1.7 (12-14-2026): folder warning (Windows). folder_safety.py (shared,
+  unchanged, with GAMGUI and M365GUI) reads a folder's DACL as SDDL
+  (GetNamedSecurityInfoW) and reports 'allow' entries that give a group of
+  other people (Everyone, Authenticated Users, Users, Domain Users...) a
+  right that changes things, on the app's folder, the program, gam.exe's
+  folder, and DELETE rights on any folder above them. folder_check.py
+  (Tk-free) decides what is checked and said; folder_ui.py is the window.
+  Per-person choices (on/off, remembered folders) live in state.ini, which
+  is now UTF-8 and keeps all its values on every save. Instructions only:
+  the app never changes permissions (that would need elevation).
+
 ## What has NOT been verified on real systems
+
+- The folder warning's window (1.7) was exercised hidden, with stand-in
+  findings; the "secure" commands were run for real on a test folder (with
+  the tester in place of Administrators), except /setowner, which needs an
+  administrator and has not been run.
 
 - The macOS and Linux installers/update scripts are built only by CI. The
   Linux update script is tested with a real bash; the macOS one is only
