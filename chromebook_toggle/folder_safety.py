@@ -3,8 +3,8 @@
 # Script:   folder_safety.py
 # Author:   Gabriel Clifton (built with Claude)
 # Created:  12-14-2026
-# Modified: 12-14-2026
-# Version:  1.0
+# Modified: 12-17-2026
+# Version:  1.1
 #
 # Purpose:
 #   Read-only check: can people other than administrators (and the person
@@ -15,6 +15,9 @@
 # Notes:
 #   Windows only (any other system: no finding). Never changes permissions,
 #   never raises. See the docstring below for the rules.
+#   1.1 (12-17-2026): path handling uses ntpath (Windows rules) on every
+#   system, so the unit tests give the same answers on Linux and macOS
+#   (GitHub Actions) as on Windows. On Windows nothing changes.
 
 """folder_safety.py - is a program in a folder OTHER people can change?
 
@@ -40,6 +43,7 @@ Only reads permissions; never changes anything. Any error means "no
 finding" (a warning that cannot be checked is never shown), and nothing
 here ever raises.
 """
+import ntpath   # Windows path rules everywhere: these are always Windows paths
 import os
 import re
 import sys
@@ -230,12 +234,12 @@ def _parents(folder):
     # C:\A\B\C -> [C:\A\B, C:\A] (the drive root and a share root are left
     # out: they cannot be renamed).
     out = []
-    here = os.path.normpath(folder)
+    here = ntpath.normpath(folder)
     while True:
-        up = os.path.dirname(here)
+        up = ntpath.dirname(here)
         if not up or up == here:
             break
-        drive, rest = os.path.splitdrive(up)
+        drive, rest = ntpath.splitdrive(up)
         if rest in ("", "\\", "/"):
             break
         out.append(up)
@@ -255,7 +259,7 @@ def check(label, folder, program="", read=None):
         return None
     read = read or _read_sddl
     try:
-        folder = os.path.normpath(folder)
+        folder = ntpath.normpath(folder)
         found = []                                     # (path, groups, sids)
         sddl = read(folder)
         if not sddl:
@@ -281,7 +285,7 @@ def check(label, folder, program="", read=None):
             sids += [i for i in ids if i not in sids]
         # The highest folder that is part of the problem (the program file
         # itself counts as its folder).
-        folders = [os.path.dirname(p) if p == program else p for p, _n, _i in found]
+        folders = [ntpath.dirname(p) if p == program else p for p, _n, _i in found]
         secure = min(folders, key=len)
         return {"label": label, "folder": folder, "program": program or "",
                 "groups": groups, "sids": sids, "where": found[0][0], "secure": secure}
@@ -292,7 +296,7 @@ def check(label, folder, program="", read=None):
 def key(path):
     # How a folder is remembered in "do not warn me about this folder again"
     # (case and slashes do not matter on Windows).
-    return os.path.normcase(os.path.normpath(path or "")).rstrip("\\/")
+    return ntpath.normcase(ntpath.normpath(path or "")).rstrip("\\/")
 
 
 def secure_commands(folder, sids=()):
@@ -306,7 +310,7 @@ def secure_commands(folder, sids=()):
     #   5. everything inside goes back to inheriting exactly those.
     # SIDs, not names, so they work in any Windows language.
     quoted = '"%s"' % folder
-    inside = '"%s"' % os.path.join(folder, "*")
+    inside = '"%s"' % ntpath.join(folder, "*")
     remove = list(STANDARD_REMOVE) + [s for s in sids if s not in STANDARD_REMOVE]
     return [
         "icacls %s /setowner *S-1-5-32-544 /T /C" % quoted,
@@ -324,7 +328,7 @@ def _covered(findings, index):
     mine = key(findings[index]["secure"])
     for f in findings[:index]:
         theirs = key(f["secure"])
-        if mine == theirs or mine.startswith(theirs + os.sep):
+        if mine == theirs or mine.startswith(theirs + "\\"):
             return f
     return None
 

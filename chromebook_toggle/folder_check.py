@@ -3,8 +3,8 @@
 # Script:   folder_check.py
 # Author:   Gabriel Clifton (built with Claude). Originally created for a K-12 Google Workspace and generalized for public sharing.
 # Created:  12-14-2026
-# Modified: 12-14-2026
-# Version:  1.0
+# Modified: 12-17-2026
+# Version:  1.1
 #
 # Purpose:
 #   Decides WHAT the folder warning checks and WHAT it says (the window
@@ -23,6 +23,8 @@
 #   rule. Nothing here changes a permission; the fix is text the person
 #   (or IT) follows.
 
+import ntpath   # gam_path and the app folder are Windows paths (the check is
+                # Windows-only); ntpath keeps the tests the same on Linux/macOS
 import os
 import sys
 
@@ -37,13 +39,13 @@ def targets(settings, app_folder, frozen=None, executable=None, script=None, isf
     if frozen is None:
         frozen = getattr(sys, "frozen", False)
     if frozen:
-        me = os.path.abspath(executable or sys.executable)
+        me = ntpath.abspath(executable or sys.executable)
     else:
-        me = os.path.abspath(script or sys.argv[0])
+        me = ntpath.abspath(script or sys.argv[0])
     out = [(version.APP_NAME, app_folder, me)]
     gam = str(settings.get("gam_path", "") or "")
-    if gam and os.path.isabs(gam) and isfile(gam):
-        out.append(("GAM", os.path.dirname(gam), gam))
+    if gam and ntpath.isabs(gam) and isfile(gam):
+        out.append(("GAM", ntpath.dirname(gam), gam))
     return out
 
 
@@ -122,7 +124,7 @@ def fix_text(found, frozen, app_folder, registry=None, app_version=version.APP_V
                            "installer's /GAMPATH, /SHEETEMAIL and /ALLOWDEPROV switches), "
                            "then delete this copy: " + app_folder + ".")
     gam = [f for f in found if f["label"] == "GAM"]
-    if gam and os.path.basename(gam[0]["folder"]).lower() == "gam7":
+    if gam and ntpath.basename(gam[0]["folder"]).lower() == "gam7":
         notes["GAM"] = ("GAM's own Windows installer puts GAM in C:\\GAM7 today. The GAM "
                         "team is moving it to C:\\Program Files\\GAM7 (GAM issue #2091); "
                         "once that GAM version is out, reinstall or update GAM, set "
