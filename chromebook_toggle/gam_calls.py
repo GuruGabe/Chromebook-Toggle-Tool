@@ -3,7 +3,7 @@
 # Script:   gam_calls.py
 # Author:   Gabriel Clifton (built with Claude). Originally created for a K-12 Google Workspace and generalized for public sharing.
 # Created:  08-10-2026
-# Modified: 08-10-2026
+# Modified: 12-29-2026
 # Version:  1.0
 #
 # Purpose:
@@ -43,15 +43,15 @@
 
 import subprocess
 
-from . import device_lookup, gam_runner, logging_util, serials, workflow
+from . import gam_runner, logging_util, serials, workflow
 
 
-def run_gam_or_none(gam_path, args):
+def run_gam_or_none(gam_path, args, timeout_seconds=180):
     # Wraps gam_runner.run_gam(), which deliberately lets
     # subprocess.TimeoutExpired and OSError propagate raw (see
     # gam_runner.py's own CALLER OBLIGATION note).
     try:
-        return gam_runner.run_gam(gam_path, args), None
+        return gam_runner.run_gam(gam_path, args, timeout_seconds), None
     except subprocess.TimeoutExpired:
         return None, (
             "gam.exe did not finish in time. It may still be running in "
@@ -63,16 +63,7 @@ def run_gam_or_none(gam_path, args):
         return None, "Could not run gam.exe: " + str(os_error)
 
 
-def parse_lookup_or_none(raw_text):
-    # Wraps device_lookup.parse_lookup_json(), which raises ValueError on
-    # any malformed input.
-    try:
-        return device_lookup.parse_lookup_json(raw_text), None
-    except ValueError as value_error:
-        return None, "Could not understand gam's device lookup output: " + str(value_error)
-
-
-def build_review_or_none(serial_list, looked_up, action):
+def build_review_or_none(serial_list, looked_up, action, problems=None):
     # Wraps workflow.build_review(), which deliberately lets KeyError
     # propagate raw for an unrecognized action (see workflow.py's own
     # CALLER OBLIGATION note). This should never actually trigger in
@@ -80,7 +71,7 @@ def build_review_or_none(serial_list, looked_up, action):
     # buttons ("disable"/"reenable"), but the module requires callers to
     # guard it anyway.
     try:
-        return workflow.build_review(serial_list, looked_up, action), None
+        return workflow.build_review(serial_list, looked_up, action, problems), None
     except KeyError as key_error:
         return None, "Internal error: unrecognized action " + str(key_error)
 
@@ -107,11 +98,11 @@ def write_log_or_warning(log_dir, action, results):
         return None, str(log_error)
 
 
-def write_temp_csv_or_none(serial_list):
+def write_temp_csv_or_none(values, heading="Serial"):
     # Wraps serials.write_temp_serial_csv(), which raises ValueError if a
     # serial cannot be written to the ascii-encoded temp file (see
     # serials.py's own CALLER OBLIGATION note).
     try:
-        return serials.write_temp_serial_csv(serial_list), None
+        return serials.write_temp_serial_csv(values, heading), None
     except ValueError as value_error:
         return None, str(value_error)

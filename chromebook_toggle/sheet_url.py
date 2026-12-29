@@ -3,7 +3,7 @@
 # Script:   sheet_url.py
 # Author:   Gabriel Clifton (built with Claude). Originally created for a K-12 Google Workspace and generalized for public sharing.
 # Created:  08-10-2026
-# Modified: 08-10-2026
+# Modified: 12-29-2026
 # Version:  1.0
 #
 # Purpose:
@@ -23,14 +23,11 @@
 #   filled in, a later task), and a truncated/mangled copy-paste where the
 #   file ID segment is present but empty.
 #
-#   gid is only ever communicated via the "#gid=" fragment in the modern
-#   "/spreadsheets/d/<id>/edit" URL scheme (e.g. "#gid=N&range=A1:B2"),
-#   optionally preceded by other query params before the "#" (e.g.
-#   "?usp=sharing#gid=N") - both are handled below. A bare "?gid=" query
-#   parameter is NOT a real shape this tool needs to handle: that only
-#   ever existed in the pre-2014 legacy "/spreadsheet/ccc?key=..." URL
-#   format, which uses a different path entirely and would never match
-#   _FILE_ID_PATTERN above in the first place.
+#   The tab number (gid) is normally after the "#" ("...#gid=N&range=A1:B2").
+#   Google's newer addresses also carry it in the query
+#   ("...edit?gid=N#gid=N"), and an address copied through another program
+#   can lose the part after the "#". Up to 1.7 such an address silently meant
+#   the FIRST tab; 1.8 reads either place, and the "#" one wins.
 
 import re
 
@@ -45,19 +42,10 @@ import re
 # with an empty file ID.
 _FILE_ID_PATTERN = re.compile(r"/spreadsheets/d/([a-zA-Z0-9_-]+)")
 
-# Matches "gid=<digits>" wherever it appears in the URL, as long as it is
-# immediately preceded by "#" (the fragment itself, e.g. "...#gid=123")
-# or "&" (a later parameter after the "#gid=" one, e.g.
-# "...#gid=123&range=A1:B2") - this covers the real shape Google produces
-# without also matching an unrelated substring that merely happens to
-# contain the letters "gid=" (e.g. some other parameter name ending in
-# "gid="). Note the "&" branch does not actually require being inside the
-# fragment - "&gid=123" earlier in the query string, before the "#",
-# would also match. That is intentionally not tightened further: real
-# Google Sheets URLs never emit gid outside the fragment (see the module
-# docstring above), so the distinction does not matter for any input this
-# tool will actually see.
-_GID_PATTERN = re.compile(r"[#&]gid=([0-9]+)")
+# "gid=<digits>" after the "#", or as a parameter of the query. The character in
+# front is required so another parameter that ends in "gid" does not count.
+_FRAGMENT_GID = re.compile(r"#(?:.*&)?gid=([0-9]+)")
+_QUERY_GID = re.compile(r"[?&]gid=([0-9]+)")
 
 
 def parse_sheet_url(url):
@@ -77,7 +65,7 @@ def parse_sheet_url(url):
     # gid is optional - most pasted URLs never had a tab switch, so most
     # of the time this simply will not match, which is expected, not an
     # error.
-    gid_match = _GID_PATTERN.search(url)
+    gid_match = _FRAGMENT_GID.search(url) or _QUERY_GID.search(url)
     gid = gid_match.group(1) if gid_match else "0"
 
     return file_id, gid

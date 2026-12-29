@@ -3,7 +3,7 @@
 # Script:   workflow.py
 # Author:   Gabriel Clifton (built with Claude). Originally created for a K-12 Google Workspace and generalized for public sharing.
 # Created:  08-10-2026
-# Modified: 08-10-2026
+# Modified: 12-29-2026
 # Version:  1.0
 #
 # Purpose:
@@ -82,6 +82,11 @@ class ReviewRow:
     current_status: str | None  # status from the lookup, or None if not found
     will_process: bool  # True if this row should be included in the gam action
     skip_reason: str | None  # explains why will_process is False, else None
+    device_id: str = ""  # Google's own ID; the action is sent by this, not the serial
+    asset_id: str = ""  # the next four are shown so a person can recognize the device
+    location: str = ""
+    user: str = ""
+    org_unit: str = ""
 
 
 @dataclass
@@ -91,10 +96,24 @@ class ResultRow:
     serial: str
     previous_status: str | None  # status at review time, before the action ran
     new_status: str | None  # status from the post-action lookup
-    success: bool  # True if new_status matches the action's target status
+    success: bool | None  # True/False: the status is/is not the wanted one; None: unknown
 
 
-def build_review(serial_list, looked_up, action):
+def _details(info):
+    # The looked-up values a review row carries besides serial and status.
+    return {
+        "device_id": info.get("device_id", ""),
+        "asset_id": info.get("annotated_asset_id", ""),
+        "location": info.get("annotated_location", ""),
+        "user": info.get("annotated_user", ""),
+        "org_unit": info.get("org_unit_path", ""),
+    }
+
+
+def build_review(serial_list, looked_up, action, problems=None):
+    # problems (serial -> text, from device_jobs.look_up) says why a serial
+    # could not be used, when it is something other than "does not exist".
+    problems = problems or {}
     # ACTION_TARGET_STATUS[action] - deliberately NOT guarded with .get()
     # or a try/except; see the ERROR-HANDLING DESIGN note above this
     # module's Notes section for the full reasoning (action is a trusted,
@@ -127,7 +146,7 @@ def build_review(serial_list, looked_up, action):
                 found=False,
                 current_status=None,
                 will_process=False,
-                skip_reason="Serial not found in Google Workspace",
+                skip_reason=problems.get(serial, "Serial not found in Google Workspace"),
             ))
             # Nothing further to check for a device that was never found -
             # move on to the next serial rather than falling through into
@@ -157,6 +176,7 @@ def build_review(serial_list, looked_up, action):
                 current_status=current_status,
                 will_process=False,
                 skip_reason="Deprovisioned - cannot " + actions.verb(action),
+                **_details(info),
             ))
             continue
 
@@ -170,6 +190,7 @@ def build_review(serial_list, looked_up, action):
                 current_status=current_status,
                 will_process=False,
                 skip_reason="Already " + target_status,
+                **_details(info),
             ))
             continue
 
@@ -181,8 +202,16 @@ def build_review(serial_list, looked_up, action):
             current_status=current_status,
             will_process=True,
             skip_reason=None,
+            **_details(info),
         ))
     return rows
+
+
+def result_word(row):
+    # The one word for a result, the same on the screen and in the log file.
+    if row.success is None:
+        return "UNKNOWN"
+    return "SUCCESS" if row.success else "FAILED"
 
 
 def build_results(review_rows, post_looked_up, action):
@@ -218,6 +247,8 @@ def build_results(review_rows, post_looked_up, action):
             # comparing the verified post-action status against the
             # action's target status, never by trusting gam's own exit
             # code or stdout text for the mutating command.
-            success=(new_status == target_status),
+            # None when the device could not be checked: saying "failed"
+            # would be a guess, because it may have changed.
+            success=(new_status == target_status) if post_info is not None else None,
         ))
     return results

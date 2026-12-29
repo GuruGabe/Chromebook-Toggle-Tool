@@ -1,5 +1,5 @@
 ================================================================================
-  Chromebook Toggle Tool - README                              (version 1.6)
+  Chromebook Toggle Tool - README                              (version 1.8)
 ================================================================================
 
 1. WHAT THIS PROGRAM DOES
@@ -15,12 +15,17 @@ You pick an action and how you want to supply the list of devices:
   - Point it at a CSV file that has a column of serial numbers.
   - Paste the URL of a Google Sheet that has a column of serial numbers.
 
-For the "type/paste" and "CSV file" methods, the tool looks up every device's
-current status first and shows you a review table (device by device) before
-anything is changed, so you can see exactly what will happen and cancel if
-something looks wrong. For the "Google Sheet" method, GAM reads the sheet
-directly when you confirm, so there is no device-by-device preview - double
-check the sheet itself before confirming.
+Whichever way you give it the list, the tool looks up every device first and
+shows you a review table (device by device: status, asset ID, location, user
+and organizational unit) before anything is changed, so you can see exactly
+what will happen and cancel if something looks wrong. (Since 1.8 this includes
+Google Sheets.)
+
+It changes exactly the devices in that table. Google finds a serial number by
+how it STARTS, so a serial with its last characters missing can match dozens of
+Chromebooks. This tool only accepts a device whose serial matches completely,
+points out serials that look cut off, and sends the action by Google's own
+device ID.
 
 The program also keeps itself up to date (see section 3, "UPDATING"), and it
 can renew GAM's Google sign-in for you (see "RENEWING GAM'S SIGN-IN" in
@@ -261,35 +266,29 @@ Nothing else is done to a Chromebook, a user account, or an OU.
                      the action is permanent; the confirm button works only
                      after you TYPE the word DEPROVISION; devices that are
                      already deprovisioned are skipped; every device is
-                     verified afterward. In Google Sheet mode there is no
-                     preview, so the confirmation shows the sheet's address
-                     and warns about this - check the sheet before you
-                     confirm.
+                     verified afterward.
 
   INPUT METHODS (choose one):
-    - Individual - type or paste serial numbers into the text box, one
-      serial per line. Blank lines are ignored. Whatever you have typed is
-      kept if you Cancel out of the review screen or switch to a different
-      input method and back, so you do not have to retype a long list after
-      fixing a typo.
+    - Individual - type or paste serial numbers into the text box, one per
+      line or separated by commas, semicolons, spaces or tabs. Blank lines are
+      ignored. Whatever you have typed is kept if you Cancel out of the review
+      screen or switch to a different input method and back, so you do not have
+      to retype a long list after fixing a typo.
     - CSV file - click Browse and pick a .csv file. The column that holds the
       serial numbers is found automatically: GAM's own header serialNumber, or
       Serial, Serial Number, Serial_No and similar - matching ignores capital
       letters, spaces and punctuation. If your file uses some other heading, pick
       the column in the "Serial column" list after clicking Browse.
-      Files saved from Excel (which add a hidden marker at the start of the
-      file) are handled automatically.
-    - Google Sheet - paste the URL of a Google Sheet. The sheet must have a
-      column whose heading matches the "Serial column" box EXACTLY - capital
-      letters count. The box starts as serialNumber, which is what GAM calls it
-      when it downloads Chromebooks to a sheet; type another heading if yours is
-      different, or click "Check columns" to read the sheet's real headings and
-      pick the right one (nothing is changed). Unlike CSV mode, GAM reads the
-      Google Sheet directly when you confirm, so this tool cannot correct a
-      differently-spelled heading itself. The sheet must also be shared
-      (at least view access) with the Workspace account configured as
-      sheet_acting_email in settings.ini - GAM reads the sheet as that
-      account, not as you.
+      Every kind of CSV file Excel saves works: CSV UTF-8, plain CSV, Unicode
+      Text (tabs), and files that use semicolons.
+    - Google Sheet - open the tab that holds the serial numbers, copy the
+      address from the browser and paste it. The column is found the same way
+      as in a CSV file; click "Check columns" to see the sheet's headings and
+      pick another one (nothing is changed). A heading you type yourself must
+      exist in the sheet, although capital letters and spaces do not matter.
+      The sheet must be shared (at least view access) with the Workspace
+      account configured as sheet_acting_email in settings.ini - GAM reads the
+      sheet as that account, not as you.
 
   settings.ini (plain text file; edit it with Notepad or any text editor, no
   rebuild needed). Where it lives:
@@ -316,7 +315,8 @@ Nothing else is done to a Chromebook, a user account, or an OU.
                             mode do not use this setting at all.
     - serial_column      - the heading of the serial-number column in a Google
                             Sheet. Default: serialNumber (GAM's own name for it).
-                            Capital letters count. The window's "Serial column"
+                            Other serial-like headings are found by
+                            themselves. The window's "Serial column"
                             box starts with this and can be changed per run.
     - allow_deprovision  - true or false. Default: false. Turns the permanent
                             Deprovision action on. A typo here leaves it OFF.
@@ -381,15 +381,13 @@ Nothing else is done to a Chromebook, a user account, or an OU.
        deprovision_retiring_device.)
       Columns:           Serial, Action, PreviousStatus, NewStatus, Result,
                           Timestamp
-      Result is written as the word SUCCESS or FAILED for each device -
-      "success" is only ever recorded after the tool independently looks the
-      device up again AFTER the action ran and confirms its status actually
-      changed to the expected value; it is never simply assumed from GAM
-      reporting "no error."
-  - Google Sheet mode does NOT write one of these CSV log files. There is no
-    per-device before/after data to log for that mode. Instead, the raw text
-    GAM printed for that run is shown on screen at the end - that on-screen
-    text is the only record of a Google Sheet mode run.
+      Result is written as one word for each device. SUCCESS is only ever
+      recorded after the tool independently looks the device up again AFTER the
+      action ran and confirms its status actually changed to the expected value;
+      it is never simply assumed from GAM reporting "no error." FAILED means
+      the status did not change. UNKNOWN means the device could not be checked.
+    Every run writes a log, also a Google Sheet run (new in 1.8) and a run that
+    GAM stopped with an error. Two runs in the same second get two files.
   - update.log (same Logs folder) records update attempts. It contains only
     version numbers, file names and results.
   - These logs are LOCAL ONLY. There is no shared or network copy. If you
@@ -423,29 +421,35 @@ Nothing else is done to a Chromebook, a user account, or an OU.
   There is no Deprovision choice in the window:
       - That is the default. See allow_deprovision in section 4.
 
-  CSV file is rejected with a message about a missing "Serial" or
-  "SerialNumber" column:
-      Fix: open the CSV and rename the appropriate column's header to either
-      "Serial" or "SerialNumber" (any capitalization is fine), save, and try
-      again. Make sure the header row is the very first row in the file.
+  "... has no column named ..." or "... must have a Serial or SerialNumber
+  column header":
+      - The message lists the headings that are there. Pick the right one in
+        the "Serial column" list. The headings must be in the first row.
 
-  Google Sheet mode says: Header "Serial" not found in CSV headers of "...":
-      - The heading in the "Serial column" box does not match the sheet's
-        heading exactly (capital letters count). The message lists the sheet's
-        real columns. Click "Check columns" (or type the right heading) and
-        try again.
+  The review says "Not found - cut off? N serial(s) start with it":
+      - Part of that serial number is missing. Compare it with the label on the
+        device or with the Google Admin console.
 
-  Google Sheet mode: the run appears to do nothing, or GAM reports it could
-  not find rows/could not access the sheet:
-      - Most common cause: the sheet's header is not spelled exactly
-        "Serial" ("SerialNumber" or "serial #" will NOT work in Sheet mode,
-        even though those work fine in CSV mode).
-      - Second most common cause: the sheet has not been shared with the
-        account configured as sheet_acting_email in settings.ini. Share the
-        sheet with that account (view access is enough) and try again.
+  The review says "Could not be looked up - try this one again":
+      - GAM did not answer for that part of the list; the note under the table
+        has its message. The device is not necessarily missing. Look those
+        serials up again.
 
-  A device shows as "FAILED" on the results screen even though no error
-  message appeared:
+  Google Sheet: "GAM could not read the Google Sheet":
+      - The sheet has not been shared with the account configured as
+        sheet_acting_email in settings.ini. Share it (view access is enough)
+        and try again.
+
+  Google Sheet: "has no tab with the number ...":
+      - Open the sheet, click the tab that holds the serial numbers, then copy
+        the address from the browser again.
+
+  A device shows as "UNKNOWN" on the results screen:
+      - The action was sent, but the device could not be checked afterward.
+        Look at it in the Google Admin console.
+
+  A device shows as "FAILED" on the results screen:
+      - If GAM gave a reason, it is shown above the table. If it did not:
       - The action ran without GAM reporting an error, but when the tool
         looked the device up again afterward, its status did not match what
         the action was supposed to produce. This can happen if the device was
@@ -453,9 +457,10 @@ Nothing else is done to a Chromebook, a user account, or an OU.
         Check the device directly in the Google Admin console.
 
   The window seems frozen on "Looking up devices..." or "Working...":
-      - This is expected for a minute or two on a large list. If it truly
-        never finishes (several minutes), GAM itself may be hung; close the
-        tool and run the same kind of "gam info cros" command by hand.
+      - Several minutes is normal for a large list (about a minute for every 100
+        devices). The screen shows how many are done and moves on after every 40
+        to 50 devices. GAM gets a time limit for each part, so it cannot hang
+        forever.
 
   Update message says the program "cannot update itself":
       - It is being run from source, or sits in a folder the program is not
@@ -472,12 +477,6 @@ Nothing else is done to a Chromebook, a user account, or an OU.
 
 8. KNOWN LIMITATIONS
 --------------------------------------------------------------------------------
-  - Google Sheet mode has no per-device review screen before you confirm.
-    Unlike Individual and CSV mode, you do not get a table showing which
-    devices were found, their current status, or which will be skipped -
-    GAM reads the sheet directly at the moment you confirm. Double-check the
-    sheet's contents (and its exact header spelling) before confirming. For
-    Deprovision this matters most, because it cannot be undone.
   - This tool does not enforce any campus, building, or organizational-unit
     restriction on who can be changed.
   - Deprovision is not reversible, and this tool has no "undo" for it.
@@ -486,7 +485,6 @@ Nothing else is done to a Chromebook, a user account, or an OU.
     It was checked against a real GAM for status reading and command
     building; the full browser sign-in itself is GAM's own (unchanged) flow.
   - There is no shared or network copy of the log files.
-  - Google Sheet mode does not write a structured CSV log entry.
   - Linux .deb/.rpm installs cannot update themselves silently, because they
     live in a folder only an administrator may change; the program shows the
     command to run instead.
@@ -497,6 +495,4 @@ Nothing else is done to a Chromebook, a user account, or an OU.
     serial not enrolled in this Workspace) is skipped automatically and
     reported on the review screen - it is never a hard error that stops the
     whole run.
-  - Two runs completed within the same second will overwrite each other's
-    log file (extremely unlikely given this is a human-driven tool).
 ================================================================================

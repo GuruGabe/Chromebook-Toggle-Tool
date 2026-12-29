@@ -187,4 +187,40 @@ CHANGELOG - Chromebook Toggle Tool
   - The check (folder_safety.py) is the same file GAMGUI and M365GUI use.
   - NEW: automated tests for the check (including real permissions on a test
     folder on Windows) and for what it shows and remembers.
+
+12-29-2026 - v1.8 Google Sheets get a review, and only the exact devices are changed
+  - SAFETY FIX: Google finds a serial number by how it STARTS. A serial with
+    its last character missing matched 26 Chromebooks in a real check. Google
+    Sheet mode sent the serials straight from the sheet with no review, so one
+    cut-off cell could have changed every one of them. Now every device is
+    looked up first, only a complete match is used, and the action is sent by
+    Google's own device ID, which can only mean one device. If you use Google
+    Sheet mode, please update.
+  - NEW: Google Sheet mode has the same review table, checked results and log
+    file as the other two. The serial column is found by itself, whatever its
+    capital letters.
+  - NEW: the review table shows asset ID, location, user and organizational
+    unit, and lists serials that cannot be used first. Serials that look cut off
+    are pointed out.
+  - FIXED: when GAM stopped with an error or ran out of time, the tool went back
+    to the first screen without saying which devices had already changed, and
+    wrote no log. Now the devices are always checked, shown and logged.
+  - FIXED: a list in which no serial exists showed "Could not understand gam's
+    device lookup output". It now shows a review that says they were not found.
+  - NEW: long lists run in parts and the screen shows how many devices are done.
+    A list of several hundred no longer runs into the time limit. One failed
+    part no longer loses the rest.
+  - NEW: the results show GAM's own reason for a device that failed, and a button
+    copies the serials that did not succeed. A device that could not be checked
+    afterward says UNKNOWN instead of FAILED.
+  - NEW: pasted serials may be separated by commas, semicolons, spaces or tabs.
+    Every kind of CSV file Excel saves can be read (the PC's own code page,
+    Unicode Text, semicolons).
+  - FIXED: a Google Sheet address with the tab number only after the "?" used the
+    first tab instead of the one in the address.
+  - FIXED (Windows): no black console window appears while GAM runs; closing it
+    stopped GAM half-way.
+  - NEW: closing the window while devices are being changed asks first.
+  - Two runs in the same second no longer overwrite each other's log file.
+  - NEW: SECURITY.md says how to report a security problem privately.
 ================================================================================

@@ -3,7 +3,7 @@
 # Script:   gam_runner.py
 # Author:   Gabriel Clifton (built with Claude). Originally created for a K-12 Google Workspace and generalized for public sharing.
 # Created:  08-10-2026
-# Modified: 08-10-2026
+# Modified: 12-29-2026
 # Version:  1.2
 #
 # Version 1.1 (08-10-2026): Fixed a confirmed production bug in
@@ -118,10 +118,9 @@
 #   Google Workspace tenant).
 
 import os
-import re
 import subprocess
 
-from . import actions
+from . import actions, gam_signin
 
 # GamCommands.txt:2515-2567 <CrOSFieldName> list - these are the fields this
 # tool needs to build a review screen and compare before/after status.
@@ -132,22 +131,19 @@ from . import actions
 # against a live "gam info cros" call and GAM's own error message (which
 # listed annotatedassetid as a valid choice and rejected annotatedasset), not
 # assumed. It is a real, confirmed field name.
-LOOKUP_FIELDS = "status,serialnumber,annotatedassetid,annotatedlocation,orgunitpath,annotateduser"
+#
+# deviceid is Google's own ID for the device. The action is sent by that ID
+# (see build_csv_action_args).
+LOOKUP_FIELDS = ("status,serialnumber,deviceid,annotatedassetid,annotatedlocation,"
+                 "orgunitpath,annotateduser")
 
 # GamCommands.txt:1096-1098 <CrOSEntity> ::= <CrOSIDList> |
 # (cros_sn <SerialNumberList>) | ... - the literal token that tells gam
 # "the value that follows is a serial number, not a bare device ID".
 #
-# Extracted to one module-level constant, used by ALL THREE builder
-# functions below (build_lookup_args, build_csv_action_args,
-# build_gsheet_action_args), because this exact string was already the
-# source of a confirmed production incident: two of those three functions
-# (the action builders) were missing it entirely, which silently no-op'd
-# a real disable action against 8 real district Chromebooks - see each
-# function's own comment for the full writeup. A shared constant means a
-# future edit cannot reintroduce that bug via a typo in only one function
-# while the others stay correct - there is now exactly one place this
-# string is spelled.
+# Only LOOKUPS use it. GAM matches a serial by how it STARTS, so cros_sn
+# ABC12 also means ABC123 and ABC124 - harmless when reading, dangerous when
+# changing. Actions therefore go by device ID (see build_csv_action_args).
 CROS_SN_PREFIX = "cros_sn"
 
 
@@ -181,164 +177,60 @@ def build_lookup_args(serial_list):
     ]
 
 
+def build_id_lookup_args(device_ids):
+    # Reads devices by Google's own device ID, which names exactly one device.
+    # A value with no cros_sn in front of it IS a device ID to GAM
+    # (GamCommands.txt: <CrOSEntity> ::= <CrOSIDList> | (cros_sn <SerialNumberList>)).
+    return [
+        "info", "cros", ",".join(device_ids),
+        "fields", LOOKUP_FIELDS, "formatjson",
+    ]
+
+
 def build_csv_action_args(csv_path, action):
-    # GamCommands.txt:1408-1419 gam csv <CSVLoopContent> gam <GAMArgumentList>
-    # ~Serial substitutes the "Serial" column's value from the CSV per row,
-    # so this one gam invocation loops the disable/reenable action across
-    # every serial in the file without this module having to build a
-    # separate command per row.
+    # "gam csv <file> gam ..." runs the command once for each row of the file;
+    # ~DeviceId is replaced by that row's DeviceId column.
     #
-    # CONFIRMED PRODUCTION BUG (fixed 08-10-2026) - the "cros_sn" prefix
-    # below is NOT optional or cosmetic. This function used to emit
-    # ["csv", csv_path, "gam", "update", "cros", "~Serial", "action", action]
-    # - i.e. the substituted serial went into the <CrOSEntity> position
-    # BARE, with no "cros_sn" in front of it.
+    # WHY THE DEVICE ID AND NOT THE SERIAL NUMBER (changed in 1.8)
+    #   GAM searches for a serial number by how it starts. In a real, read-only
+    #   check, a serial with its last character missing matched 26 devices, and
+    #   "update cros cros_sn <that> action disable" would act on every one of
+    #   them. A device ID can only ever mean one device.
     #
-    # Per GamCommands.txt:1096-1098, <CrOSEntity> ::= <CrOSIDList> |
-    # (cros_sn <SerialNumberList>) | ... - a bare/unprefixed value in that
-    # position is parsed as a <CrOSIDList> (Google's internal device ID,
-    # a UUID-like string), NOT a serial number. Gabe ran a real disable
-    # action against 8 real district Chromebooks through this tool with
-    # the bare-~Serial version of this function. The GUI reached the
-    # Results screen (no error dialog, gam's overall csv-batch process
-    # still exited 0) but reported all 8 rows as FAILED, and the devices
-    # were still ACTIVE afterward - the action never actually happened.
+    # WHY NOT "cros_sn ~DeviceId"
+    #   The word after "cros" decides how GAM reads the value: with cros_sn it
+    #   is a serial number, without it a device ID. An early version of this
+    #   tool sent a SERIAL without cros_sn; GAM looked for a device with that ID,
+    #   found none, and nothing changed. Keep the column and the form together.
     #
-    # Root cause was confirmed live and read-only (no district device was
-    # touched to prove this): running
-    #   gam.exe info cros 8CG7890MNO fields status,serialnumber formatjson
-    # (bare serial, matching what the old ~Serial substitution produced)
-    # returned exit code 50 with "CrOS Device: 8CG7890MNO, Show Info
-    # Failed: Does not exist" - gam looked for a device whose internal ID
-    # is literally the string "8CG7890MNO" and correctly found none, even
-    # though a real device with that SERIAL NUMBER exists (confirmed
-    # separately via the correctly-prefixed
-    # "gam info cros cros_sn 8CG7890MNO ...", which returns real data).
-    # The same bare-value misinterpretation applies to "gam update cros"
-    # (this function's actual command), which explains why every row of
-    # the CSV-driven disable action silently failed per-device without
-    # gam's overall batch exit code ever going nonzero - nothing in this
-    # module's own returncode check could have caught it.
-    #
-    # The fix: insert the literal "cros_sn" token immediately before the
-    # "~Serial" substitution token, so gam parses the substituted value as
-    # a serial number (per <SerialNumberList> ::= "<SerialNumber>
-    # (,<SerialNumber>)*" - a single serial with no comma is a valid
-    # one-element list), matching what build_lookup_args() above has
-    # always done correctly. Do not remove this prefix again without
-    # re-verifying against a live (read-only) gam call first.
-    #
-    # DEPROVISIONING (added 11-10-2026): for the four deprovision_* actions
-    # GAM also requires acknowledge_device_touch_requirement after the
-    # action word (GAM wiki, ChromeOS Devices > Deprovisioning: "you must
-    # enter acknowledge_device_touch_requirement"). actions.extra_gam_args()
-    # supplies it for those actions and nothing for disable/reenable. The
-    # "gam csv" loop runs this command once per serial, so each GAM call
-    # touches exactly one device and GAM's default max_to_deprov of 1 is
-    # never exceeded.
+    # DEPROVISIONING: GAM also requires acknowledge_device_touch_requirement
+    # after the action word; actions.extra_gam_args() supplies it for those
+    # actions only. Each GAM call touches one device, so GAM's own limit
+    # (max_to_deprov, 1 by default) is never exceeded.
     return [
         "csv", csv_path,
-        "gam", "update", "cros", CROS_SN_PREFIX, "~Serial", "action", action,
+        "gam", "update", "cros", "~DeviceId", "action", action,
     ] + list(actions.extra_gam_args(action))
 
 
-# The column GAM itself calls the serial number when it downloads ChromeOS
-# devices to a Sheet or CSV ("gam print cros ... todrive"). GAM matches a ~Name
-# substitution against the sheet's header EXACTLY (case-sensitive), so this is
-# the default and the person can type a different header.
-DEFAULT_SERIAL_COLUMN = "serialNumber"
-
-
-def clean_column_name(text):
-    # Checks a header name typed by a person before it goes into a GAM command.
-    # It becomes ONE argument ("~" + name), so spaces are fine; what is refused
-    # is an empty name, line breaks and other control characters.
-    name = (text or "").strip()
-    if not name:
-        raise ValueError("Type the name of the sheet column that holds the serial numbers.")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
-        raise ValueError("The column name contains a character that cannot be used.")
-    return name
-
-
-def build_gsheet_columns_args(sheet_acting_email, file_id, gid):
-    # READ-ONLY: "gam csvtest gsheet ..." makes GAM read the sheet and print its
-    # column headers (and the first few commands it WOULD run) without running
-    # anything. Checked against a real GAM 7.51: output is
-    #   The CSV file (<name>) has the following headers:
-    #     <header>   (one per line, indented)
-    #   Here are the first N commands GAM will run
-    # "gam version" is a harmless stand-in command with no ~column in it.
-    return ["csvtest", "gsheet", sheet_acting_email, "id:" + file_id, "id:" + gid, "gam", "version"]
-
-
-def parse_csvtest_headers(text):
-    # The header names from build_gsheet_columns_args()'s output, in order, or
-    # [] if GAM did not print a header list (an error).
-    headers = []
-    inside = False
-    for line in (text or "").splitlines():
-        if "has the following headers" in line:
-            inside = True
-            continue
-        if not inside:
-            continue
-        if line.startswith("  ") and line.strip():
-            headers.append(line.strip())
-        else:
-            break
-    return headers
-
-
-_MISSING_HEADER = re.compile(r'Header "(.*?)" not found in CSV headers of "(.*?)"')
-
-
-def explain_missing_header(stderr):
-    # GAM's error when the chosen column is not in the sheet is
-    #   ERROR: Header "Serial" not found in CSV headers of "serialNumber,status,..."
-    # (checked live). Returns a plain-English version that names the real
-    # columns, or "" if this is some other error.
-    found = _MISSING_HEADER.search(stderr or "")
-    if not found:
-        return ""
-    return ('The sheet has no column named "%s". Its columns are: %s.\n\nType the right one in '
-            '"Serial column" and try again (the Check columns button lists them).'
-            % (found.group(1), found.group(2).replace(",", ", ")))
-
-
-def build_gsheet_action_args(sheet_acting_email, file_id, gid, action, column=DEFAULT_SERIAL_COLUMN):
-    # GamCommands.txt:1399-1405 CSVLoopContent accepts (gsheet <UserGoogleSheet>)
-    # GamCommands.txt:827-828 <UserGoogleSheet> ::= <EmailAddress> <DriveFileIDEntity> <SheetEntity>
-    # GamCommands.txt:1109-1111 <DriveFileIDEntity> accepts bare id:<DriveFileItem>
-    # GamCommands.txt:607 <SheetEntity> ::= <String> | id:<Number>  (id:<gid> selects a tab by gid)
-    #   - sheet_acting_email is the Workspace identity gam reads the Sheet
-    #   as (Drive access is per-user, not domain-global - see config.py's
-    #   DEFAULT_SHEET_ACTING_EMAIL). file_id and gid
-    #   come from sheet_url.parse_sheet_url() (Task 3), already stripped of
-    #   everything except the two IDs gam actually needs, so the "id:"
-    #   prefix required by gam's own grammar is added here rather than by
-    #   the caller.
-    #
-    # CONFIRMED PRODUCTION BUG (fixed 08-10-2026) - this function had the
-    # exact same bare-~Serial bug as build_csv_action_args() above (see
-    # that function's comment block for the full real-world incident: a
-    # real disable action run by Gabe against 8 real Chromebooks silently
-    # no-op'd, root-caused via a live read-only reproduction). This Sheet-
-    # driven action builder was not the one actually run in that incident,
-    # but it builds the identical "gam update cros ~Serial action ..."
-    # tail via the same substitution mechanism, so it had the identical
-    # defect and would have silently failed the same way the first time
-    # anyone used the Google Sheet input mode instead of a CSV file. Fixed
-    # the same way: "cros_sn" inserted immediately before "~Serial" so gam
-    # parses the substituted value as a serial number, not a bare
-    # (and therefore misinterpreted-as-device-ID) string.
-    #
-    # DEPROVISIONING (added 11-10-2026): same acknowledgement flag as
-    # build_csv_action_args() above, for the same reason.
+def build_sheet_read_args(sheet_acting_email, file_id, gid):
+    # READ-ONLY: prints one tab of a Google Sheet as CSV text. "targetname -"
+    # sends it to the screen (which this tool captures) instead of to a file.
+    # sheet_acting_email is the Workspace account GAM reads the sheet as; id:
+    # before the tab number means "the tab with this gid".
     return [
-        "csv", "gsheet", sheet_acting_email, "id:" + file_id, "id:" + gid,
-        "gam", "update", "cros", CROS_SN_PREFIX, "~" + clean_column_name(column), "action", action,
-    ] + list(actions.extra_gam_args(action))
+        "user", sheet_acting_email, "get", "drivefile", "id:" + file_id,
+        "csvsheet", "id:" + gid, "targetname", "-",
+    ]
+
+
+def _no_window():
+    # On Windows, a program without a console of its own (the installed app) makes
+    # Windows open one for every console program it starts. Closing that black
+    # window would stop GAM half-way, so it is not opened at all.
+    if os.name == "nt":
+        return {"creationflags": gam_signin.CREATE_NO_WINDOW}
+    return {}
 
 
 def run_gam(gam_path, args, timeout_seconds=180):
@@ -375,6 +267,9 @@ def run_gam(gam_path, args, timeout_seconds=180):
         # while; 180 seconds gives it room without letting a truly hung
         # gam.exe process block the GUI's background thread forever.
         timeout=timeout_seconds,
+        # Nobody can answer a question GAM asks here, so it gets an empty
+        # answer at once instead of waiting until the time limit.
+        stdin=subprocess.DEVNULL,
         # check=False: never raise CalledProcessError on a nonzero exit
         # code. Per this module's Notes above, a nonzero gam.exe exit code
         # is not automatically a "this call failed" signal to every caller
@@ -382,6 +277,7 @@ def run_gam(gam_path, args, timeout_seconds=180):
         # nothing than for an action that could not run at all) - so the
         # caller inspects result.returncode itself and decides.
         check=False,
+        **_no_window(),
     )
 
 

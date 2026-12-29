@@ -3,8 +3,8 @@
 # Script:   gui.py
 # Author:   Gabriel Clifton (built with Claude). Originally created for a K-12 Google Workspace and generalized for public sharing.
 # Created:  08-10-2026
-# Modified: 11-10-2026
-# Version:  1.2
+# Modified: 12-29-2026
+# Version:  1.3
 #
 # Purpose:
 #   The tkinter GUI for the Chromebook Toggle Tool. Lets an IT admin pick an
@@ -12,7 +12,8 @@
 #   deprovision) and an input method (typed/pasted serials, a
 #   CSV file, or a Google Sheet), look devices up read-only, review exactly
 #   what will happen, confirm, run the action through gam.exe, and see
-#   verified before/after results. Version 1.2 added the Deprovision action
+#   verified before/after results. Version 1.3 gave Google Sheet mode the same
+#   review and results screens as the other two (device_jobs.py). Version 1.2 added the Deprovision action
 #   (permanent, hidden unless allow_deprovision is on, and always gated by a
 #   typed confirmation), the Help menu, and the self-updater (update_ui.py).
 #   This module wires together config.py,
@@ -28,33 +29,11 @@
 #   THREADING / "CALLER OBLIGATION" SUMMARY - this is the single most
 #   important design point in this file. Every gam.exe call (gam_runner.
 #   run_gam) happens on a background thread (via threading.Thread) so the
-#   window never freezes while gam is running - a lookup or a batch action
-#   can legitimately take a while. Five of the backend modules this file
-#   (indirectly, via gam_calls.py) calls each document, in their own
-#   headers, that they deliberately let a specific exception escape
-#   uncaught, and each places a "CALLER OBLIGATION" on whichever code
-#   calls them from a background thread:
-#
-#     - gam_runner.run_gam()              -> subprocess.TimeoutExpired, OSError
-#     - device_lookup.parse_lookup_json() (indirectly, via ValueError)
-#     - workflow.build_review()/build_results() -> KeyError
-#     - logging_util.write_log()          -> OSError, UnicodeError
-#     - serials.write_temp_serial_csv()   -> ValueError
-#
-#   Python's default behavior for an exception that escapes a background
-#   thread is to print a traceback to stderr and let the thread quietly
-#   die - nobody sees that stderr text on a deployed EXE with no console
-#   window, so the practical result of missing even one of these wrappers
-#   is the "Working..." screen staying up forever with no explanation.
-#   Every one of the five calls above is wrapped in its own small
-#   "..._or_none()" plain function in chromebook_toggle/gam_calls.py (split
-#   out of this file specifically so that logic could be covered by real
-#   unit tests - see tests\test_gam_calls.py - the same way every other
-#   backend module in this project is) that catches exactly the documented
-#   exception type(s) and turns them into a plain (value, error_message)
-#   pair instead of letting anything escape. Every background-thread
-#   method in this file calls those gam_calls functions instead of calling
-#   the backend functions directly.
+#   window never freezes while gam is running. An exception that escapes a
+#   background thread is invisible in the installed app (the "Working..." screen
+#   would stay up forever), so the background methods here call only
+#   device_jobs.py and the "..._or_none()" functions of gam_calls.py, which turn
+#   every documented failure into a message.
 #
 #   THREAD-SAFETY OF TK WIDGETS/VARIABLES: tkinter is not thread-safe. Two
 #   separate rules follow from that, both applied throughout this file:
@@ -77,8 +56,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import folder_ui  # 1.7: folders other people can change (see folder_check.py)
-from . import (actions, config, dialogs, gam_calls, gam_runner, gam_signin, policy, serials,
-               sheet_url, signin_ui, update_ui, version)
+from . import (actions, config, device_jobs, dialogs, gam_calls, gam_runner, gam_signin, policy, serials,
+               sheet_url, signin_ui, update_ui, version, workflow)
 
 # Shown as the messagebox title and the window title, so every dialog this
 # tool pops up is clearly identifiable to whoever is looking at the screen.
@@ -139,15 +118,18 @@ class ChromebookToggleApp(tk.Frame):
         self.csv_path_var = tk.StringVar(value="")
         self.sheet_url_var = tk.StringVar(value="")
         # Which column holds the serial numbers. CSV mode: "detect
-        # automatically" or a column from the chosen file. Sheet mode: the
-        # header text GAM must match exactly - GAM's own download header,
-        # serialNumber, unless settings.ini or the person says otherwise.
+        # automatically" or a column from the chosen file. Sheet mode: starts as
+        # GAM's own download heading, serialNumber, or the one in settings.ini.
         self.csv_column_var = tk.StringVar(value=serials.AUTO_COLUMN)
         self.csv_columns = []
         self.sheet_column_var = tk.StringVar(value=self.settings["serial_column"])
         self.sheet_columns = []
         self.sheet_column_status = None
         self.reason_row = None
+        # The "40 of 120 done" text on the wait screen.
+        self.progress_label = None
+        # True while devices are being changed (see _on_close).
+        self.changing = False
 
         # Widget references that need to be reached from other methods
         # (e.g. to disable the Look Up button) - set up in
@@ -180,6 +162,7 @@ class ChromebookToggleApp(tk.Frame):
         self.review_rows = []
 
         self.pack(fill="both", expand=True, padx=10, pady=10)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._build_menu()
         self._check_gam_on_startup()
         self._build_input_screen()
@@ -408,7 +391,7 @@ class ChromebookToggleApp(tk.Frame):
 
         mode = self.mode_var.get()
         if mode == "individual":
-            tk.Label(self.input_container, text="One serial number per line:").pack(anchor="w")
+            tk.Label(self.input_container, text="Serial numbers, one per line (commas and spaces work too):").pack(anchor="w")
             self.individual_text = tk.Text(self.input_container, height=10)
             self.individual_text.pack(fill="both", expand=True)
             if self.individual_text_value:
@@ -440,17 +423,14 @@ class ChromebookToggleApp(tk.Frame):
         elif mode == "sheet":
             tk.Label(self.input_container, text="Paste the Google Sheet URL:").pack(anchor="w")
             ttk.Entry(self.input_container, textvariable=self.sheet_url_var).pack(fill="x")
-            # GAM reads the Sheet directly, so this tool's tolerant CSV header
-            # matching never gets to run on it: the column name has to match
-            # the sheet's header EXACTLY (GAM compares case-sensitively). The
-            # default is GAM's own download header, serialNumber, and the
-            # person can type another or click Check columns to read the
-            # sheet's real headers.
+            # The column that holds the serial numbers. It starts as GAM's own
+            # download heading (or the one in settings.ini); another serial-like
+            # heading is found by itself, and Check columns lists what is there.
             column_row = ttk.Frame(self.input_container)
             column_row.pack(fill="x", pady=(8, 0))
             ttk.Label(column_row, text="Serial column:").pack(side="left")
             suggestions = []
-            for name in (self.sheet_column_var.get(), gam_runner.DEFAULT_SERIAL_COLUMN, "Serial", "SerialNumber"):
+            for name in (self.sheet_column_var.get(), config.DEFAULT_SERIAL_COLUMN, "Serial", "SerialNumber"):
                 if name and name not in suggestions:
                     suggestions.append(name)
             for name in self.sheet_columns:
@@ -463,11 +443,10 @@ class ChromebookToggleApp(tk.Frame):
             self.sheet_column_status.pack(anchor="w", pady=(2, 0))
             tk.Label(
                 self.input_container,
-                text="The serial column's heading in the sheet must match this EXACTLY (capital "
-                     "letters count). GAM's own download of Chromebooks uses serialNumber. "
-                     "Check columns reads the sheet's headings (nothing is changed). The sheet "
-                     "must also be shared with " + self.settings["sheet_acting_email"] +
-                     " (the Workspace identity this tool uses to read Google Sheets).",
+                text="Open the tab that holds the serial numbers, then copy the address from the "
+                     "browser. Every device is shown for review before anything changes. The sheet "
+                     "must be shared with " + self.settings["sheet_acting_email"] +
+                     " (the Workspace account this tool uses to read Google Sheets).",
                 wraplength=550, justify="left",
             ).pack(anchor="w", pady=(5, 0))
 
@@ -504,18 +483,18 @@ class ChromebookToggleApp(tk.Frame):
         preferred = self.sheet_column_var.get()
         if self.sheet_column_status is not None:
             self.sheet_column_status.config(text="Reading the sheet's columns...")
-        args = gam_runner.build_gsheet_columns_args(self.settings["sheet_acting_email"], file_id, gid)
-        self._run_in_background(lambda: self._sheet_columns_worker(args, preferred))
+        self._run_in_background(lambda: self._sheet_columns_worker(file_id, gid, preferred))
 
-    def _sheet_columns_worker(self, args, preferred):
-        # Background thread: runs GAM, then hands the answer to the main thread.
-        result, error = gam_calls.run_gam_or_none(self.settings["gam_path"], args)
+    def _sheet_columns_worker(self, file_id, gid, preferred):
+        # Background thread: reads the sheet (nothing is changed) for its headings.
         headers = []
+        text, error = device_jobs.read_sheet(
+            self.settings["gam_path"], self.settings["sheet_acting_email"], file_id, gid)
         if not error:
-            headers = gam_runner.parse_csvtest_headers(result.stdout)
-            if not headers:
-                error = (gam_runner.explain_missing_header(result.stderr) or
-                         ("GAM could not read the sheet:\n\n" + (result.stderr or result.stdout or "(no output)").strip()[:600]))
+            try:
+                headers = serials.headers_in_text(text, "The Google Sheet")
+            except ValueError as problem:
+                error = str(problem)
         self.root.after(0, lambda: self._show_sheet_columns(headers, error, preferred))
 
     def _show_sheet_columns(self, headers, error, preferred):
@@ -537,9 +516,8 @@ class ChromebookToggleApp(tk.Frame):
 
     # ------------------------------------------------------------------
     # Look Up Devices button handler - resolves input, then either goes
-    # to a background lookup (Individual/CSV) or straight to a confirm
-    # screen (Google Sheet - see the task design for why Sheet mode has
-    # no local list to review ahead of time).
+    # to a background lookup. A Google Sheet is read first, then takes the same
+    # path as typed serials and CSV files (new in 1.8).
     # ------------------------------------------------------------------
     def _on_look_up_clicked(self):
         # Read every tk.StringVar/widget value needed below on the main
@@ -582,12 +560,9 @@ class ChromebookToggleApp(tk.Frame):
                 if not sheet_url_text:
                     messagebox.showwarning(APP_TITLE, "Paste a Google Sheet URL first.")
                     return
-                # Sheet mode has no local serial list - gam reads the sheet
-                # directly at execution time. Here we only confirm the URL
-                # parses at all, so a bad paste fails fast with a clear
-                # message instead of only surfacing once gam.exe runs.
-                sheet_url.parse_sheet_url(sheet_url_text)
-                gam_runner.clean_column_name(self.sheet_column_var.get())
+                # Checked here so a wrong address is reported at once; the sheet
+                # itself is read on the background thread.
+                sheet = sheet_url.parse_sheet_url(sheet_url_text) + (self.sheet_column_var.get(),)
                 serial_list = None
         except ValueError as value_error:
             messagebox.showerror(APP_TITLE, str(value_error))
@@ -606,10 +581,6 @@ class ChromebookToggleApp(tk.Frame):
             messagebox.showerror(APP_TITLE, message)
             return
 
-        if mode == "sheet":
-            self._show_sheet_confirm_screen(action, self.sheet_url_var.get().strip())
-            return
-
         # Switch to the "please wait" interstitial immediately - this
         # destroys the Look Up button (and every other screen-1 widget)
         # entirely via _clear_screen(), which is a stronger guard against
@@ -617,57 +588,88 @@ class ChromebookToggleApp(tk.Frame):
         # disabling the button would be, and also means the window is
         # never just sitting there looking unresponsive while gam.exe runs.
         self._show_looking_up_screen()
-        self._run_in_background(lambda: self._do_lookup_and_show_review(serial_list, action))
+        if mode == "sheet":
+            self._run_in_background(lambda: self._read_sheet_then_review(sheet, action))
+        else:
+            self._run_in_background(lambda: self._do_lookup_and_show_review(serial_list, action))
 
     # ------------------------------------------------------------------
-    # NOTE: the six "CALLER OBLIGATION" wrapper functions this file used
-    # to define here as methods (_run_gam_or_none(), _parse_lookup_or_none(),
-    # _build_review_or_none(), _build_results_or_none(),
-    # _write_log_or_warning(), _write_temp_csv_or_none()) now live in
-    # chromebook_toggle/gam_calls.py as plain functions (gam_calls.
-    # run_gam_or_none(), etc.), taking gam_path/log_dir as explicit
-    # parameters instead of reading them off self. That module has zero
-    # tkinter dependency, which is what makes it unit-testable with plain
-    # unittest + mock.patch - see tests\test_gam_calls.py. Every call site
-    # below was updated to call gam_calls.xxx_or_none(...) instead of
-    # self._xxx_or_none(...).
+    # Background thread: (Google Sheet ->) lookup -> review screen. The work
+    # itself is in device_jobs.py, which has no window code and is unit-tested.
     # ------------------------------------------------------------------
-    # Background thread: Individual/CSV lookup -> review screen
-    # ------------------------------------------------------------------
+    def _read_sheet_then_review(self, sheet, action):
+        file_id, gid, column = sheet
+        text, error = device_jobs.read_sheet(
+            self.settings["gam_path"], self.settings["sheet_acting_email"], file_id, gid)
+        if not error:
+            try:
+                # The starting value of the box is only a guess, so another
+                # serial-like heading is accepted for it. A column a person
+                # chose must exist.
+                if column.strip() == self.settings["serial_column"]:
+                    column = serials.pick_serial_column(
+                        serials.headers_in_text(text, "The Google Sheet"), column) or column
+                serial_list = serials.serials_in_text(text, "The Google Sheet", column)
+                if not serial_list:
+                    error = "The column '%s' of the Google Sheet has no serial numbers in it." % column
+            except ValueError as problem:
+                error = str(problem)
+        if error:
+            self._show_error_and_return_to_input(error)
+            return
+        self._do_lookup_and_show_review(serial_list, action)
+
     def _do_lookup_and_show_review(self, serial_list, action):
-        result, error = gam_calls.run_gam_or_none(self.settings["gam_path"], gam_runner.build_lookup_args(serial_list))
+        found = device_jobs.look_up(self.settings["gam_path"], serial_list, self._report_progress)
+        if found.warnings and not found.devices:
+            # Nothing could be looked up at all: a sign-in or settings problem.
+            self._show_error_and_return_to_input("Looking up devices failed:\n\n" + "\n\n".join(found.warnings))
+            return
+        review_rows, error = gam_calls.build_review_or_none(serial_list, found.devices, action, found.problems)
         if error:
             self._show_error_and_return_to_input(error)
             return
-        if result.returncode != 0:
-            # A nonzero gam.exe exit code on the lookup call itself means
-            # the lookup failed outright (bad credentials, gam config
-            # problem, etc.) - distinct from a lookup that ran fine but
-            # simply found nothing for some serials, which build_review()
-            # already reports per-row on the review screen.
-            self._show_error_and_return_to_input(
-                "Looking up devices failed:\n\n" + (result.stderr or "(gam.exe printed no error output)")
-            )
-            return
-
-        looked_up, error = gam_calls.parse_lookup_or_none(result.stdout)
-        if error:
-            self._show_error_and_return_to_input(error)
-            return
-
-        review_rows, error = gam_calls.build_review_or_none(serial_list, looked_up, action)
-        if error:
-            self._show_error_and_return_to_input(error)
-            return
-
         # Marshal the screen change back onto the main thread - tkinter
         # widgets must only ever be created/changed from the main thread.
-        self.root.after(0, lambda: self._show_review_screen(review_rows, action))
+        self.root.after(0, lambda: self._show_review_screen(review_rows, action, found.warnings))
+
+    def _report_progress(self, done, total):
+        # Called from a background thread after each batch.
+        def show():
+            if self.progress_label is not None and self.progress_label.winfo_exists():
+                self.progress_label.config(text="%d of %d device(s) done..." % (done, total))
+        self.root.after(0, show)
+
+    def _make_table(self, columns):
+        # A table with scrollbars. columns: (key, heading, width) - the first one
+        # is the serial number. Returns the Treeview.
+        frame = ttk.Frame(self)
+        frame.pack(fill="both", expand=True, pady=10)
+        tree = ttk.Treeview(frame, columns=[key for key, _heading, _width in columns[1:]], show="tree headings")
+        for place, (key, heading, width) in enumerate(columns):
+            name = key if place else "#0"
+            tree.heading(name, text=heading, anchor="w")
+            tree.column(name, width=width, minwidth=60, stretch=place == len(columns) - 1)
+        down = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        across = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=down.set, xscrollcommand=across.set)
+        # The scrollbars are packed first so a small window shrinks the table,
+        # never the scrollbars.
+        down.pack(side="right", fill="y")
+        across.pack(side="bottom", fill="x")
+        tree.pack(side="left", fill="both", expand=True)
+        return tree
+
+    def _show_warnings(self, warnings):
+        # GAM's messages under a table, cut to a readable length.
+        if warnings:
+            tk.Label(self, fg=_WARNING_COLOUR, justify="left", wraplength=620,
+                     text="NOTE: " + "\n".join(text.strip()[-400:] for text in warnings)).pack(anchor="w", pady=(4, 0))
 
     # ------------------------------------------------------------------
-    # Screen 2a: review/confirm for Individual and CSV modes
+    # Screen 2: review/confirm, the same for every input method
     # ------------------------------------------------------------------
-    def _show_review_screen(self, review_rows, action):
+    def _show_review_screen(self, review_rows, action, warnings=()):
         self.review_rows = review_rows
         self._clear_screen()
 
@@ -685,89 +687,49 @@ class ChromebookToggleApp(tk.Frame):
                      "deprovisioning - a deprovisioned device no longer takes remote commands.)",
             ).pack(anchor="w", pady=(4, 0))
 
-        tree = ttk.Treeview(self, columns=("status", "will_process"), show="tree headings")
-        tree.heading("#0", text="Serial")
-        tree.heading("status", text="Current Status")
-        tree.heading("will_process", text="Will Process?")
-        tree.pack(fill="both", expand=True, pady=10)
-
-        will_process_count = 0
-        for row in review_rows:
-            if row.will_process:
-                will_process_count += 1
-                will_process_text = "Yes"
-            else:
-                will_process_text = "Skip - " + row.skip_reason
-            tree.insert("", "end", text=row.serial, values=(row.current_status or "(not found)", will_process_text))
-
-        tk.Label(
-            self, text=str(will_process_count) + " of " + str(len(review_rows)) + " device(s) will be changed."
-        ).pack(anchor="w")
-
+        # The buttons and the count are packed at the bottom BEFORE the table, so
+        # they stay in view however small the window or long the list is.
+        will_process_count = sum(1 for row in review_rows if row.will_process)
         button_row = ttk.Frame(self)
-        button_row.pack(fill="x", pady=(10, 0))
+        button_row.pack(side="bottom", fill="x", pady=(10, 0))
         ttk.Button(button_row, text="Cancel", command=self._build_input_screen).pack(side="right", padx=(5, 0))
-        confirm_state = "normal" if will_process_count > 0 else "disabled"
-        # A permanent action's button says exactly how many devices it will
-        # touch, and (see _on_confirm_list_action) leads to a typed
-        # confirmation rather than going straight ahead.
         if destructive:
             confirm_text = "Deprovision %d device(s)..." % will_process_count
         else:
             confirm_text = "Confirm - " + action_label
         ttk.Button(
-            button_row, text=confirm_text, state=confirm_state,
+            button_row, text=confirm_text, state="normal" if will_process_count > 0 else "disabled",
             command=lambda: self._on_confirm_list_action(action, will_process_count),
         ).pack(side="right")
 
-    # ------------------------------------------------------------------
-    # Screen 2b: confirm for Google Sheet mode (no local per-device table -
-    # see the task design note on why: gam reads the sheet directly at
-    # execution time, there is no local list to look up ahead of time).
-    # ------------------------------------------------------------------
-    def _show_sheet_confirm_screen(self, action, sheet_url_text):
-        self._clear_screen()
-        action_label = actions.label(action)
-        destructive = actions.is_deprovision(action)
-        title_options = {"fg": _WARNING_COLOUR} if destructive else {}
-        tk.Label(self, text=action_label + " - Confirm Google Sheet", font=("Segoe UI", 14, "bold"),
-                 **title_options).pack(anchor="w")
+        missing = sum(1 for row in review_rows if not row.found)
+        skipped = len(review_rows) - will_process_count - missing
         tk.Label(
-            self,
-            text="GAM will read every row's \"" + self.sheet_column_var.get().strip() +
-                 "\" column directly from this sheet and " + actions.verb(action) +
-                 " each device listed:\n\n" + sheet_url_text,
-            wraplength=550, justify="left",
-        ).pack(anchor="w", pady=10)
-        if destructive:
-            # Google Sheet mode cannot show a device list first (GAM reads the
-            # sheet at the moment of confirming), which matters far more for
-            # an action that cannot be undone - so say so, loudly.
-            tk.Label(
-                self, fg=_WARNING_COLOUR, wraplength=550, justify="left",
-                text="PERMANENT, AND THERE IS NO PREVIEW: this tool cannot show you the list of "
-                     "devices before it runs, and deprovisioning cannot be undone. Open the sheet "
-                     "and check every row first. For a list you can review device by device, use "
-                     "the CSV or typed-serials method instead.",
-            ).pack(anchor="w", pady=(0, 10))
-        button_row = ttk.Frame(self)
-        button_row.pack(fill="x", pady=(10, 0))
-        ttk.Button(button_row, text="Cancel", command=self._build_input_screen).pack(side="right", padx=(5, 0))
-        ttk.Button(
-            button_row,
-            text=("Deprovision..." if destructive else "Confirm - " + action_label),
-            command=lambda: self._on_confirm_sheet_action(action, sheet_url_text),
-        ).pack(side="right")
+            self, text="%d of %d device(s) will be changed. Skipped: %d. Not found or not usable: %d."
+                       % (will_process_count, len(review_rows), skipped, missing),
+        ).pack(side="bottom", anchor="w")
+
+        self._show_warnings(warnings)
+        tree = self._make_table((
+            ("serial", "Serial", 120), ("status", "Current Status", 110), ("will_process", "Will Process?", 270),
+            ("asset", "Asset ID", 100), ("location", "Location", 110), ("user", "User", 150),
+            ("org_unit", "Organizational Unit", 190)))
+        # Serials that cannot be used come first: in a long list they would
+        # otherwise be easy to miss. (False sorts before True.)
+        for row in sorted(review_rows, key=lambda one: one.found):
+            tree.insert("", "end", text=row.serial, values=(
+                row.current_status or "(not found)",
+                "Yes" if row.will_process else "Skip - " + row.skip_reason,
+                row.asset_id, row.location, row.user, row.org_unit))
 
     # ------------------------------------------------------------------
-    # Confirm button handlers - switch to the Working screen immediately,
-    # then hand off to a background thread.
+    # Confirm button handler - switch to the Working screen immediately, then
+    # hand off to a background thread.
     # ------------------------------------------------------------------
     def _on_confirm_list_action(self, action, device_count):
         if actions.is_deprovision(action):
-            # A permanent action never proceeds on a single click: the person
-            # must type the confirmation word. Cancelling here simply leaves
-            # them on the review screen with nothing changed.
+            # Permanent: one more, typed, confirmation. Cancel leaves the review
+            # screen as it is.
             if not dialogs.ask_typed_confirmation(
                     self.root, "Confirm deprovisioning",
                     "You are about to PERMANENTLY deprovision %d device(s) (reason: %s).\n\n"
@@ -776,238 +738,109 @@ class ChromebookToggleApp(tk.Frame):
                     "count." % (device_count, actions.reason_text(action)),
                     "Deprovision permanently"):
                 return
+        review_rows = self.review_rows
+        self.changing = True
         self._show_working_screen()
-        self._run_in_background(lambda: self._do_list_action(action))
-
-    def _on_confirm_sheet_action(self, action, sheet_url_text):
-        if actions.is_deprovision(action):
-            if not dialogs.ask_typed_confirmation(
-                    self.root, "Confirm deprovisioning",
-                    "You are about to PERMANENTLY deprovision EVERY device listed in this Google "
-                    "Sheet (reason: %s):\n\n%s\n\nThere is no preview of the list, and this cannot "
-                    "be undone. Each device will have to be wiped and re-enrolled before it can be "
-                    "managed again." % (actions.reason_text(action), sheet_url_text),
-                    "Deprovision permanently"):
-                return
-        self._show_working_screen()
-        # Read on the main thread (tk variables), then hand to the thread.
-        column = self.sheet_column_var.get()
-        self._run_in_background(lambda: self._do_sheet_action(action, sheet_url_text, column))
+        self._run_in_background(lambda: self._do_list_action(review_rows, action))
 
     def _show_looking_up_screen(self):
-        self._clear_screen()
-        tk.Label(self, text="Looking up devices - please wait...", font=("Segoe UI", 12)).pack(pady=(40, 5))
-        # Reassurance text: this screen gives no other feedback for up to
-        # 180 seconds (gam_runner.run_gam()'s default timeout) while a
-        # larger list looks up, and the target users are non-technical -
-        # without this, a slow-but-normal lookup can look identical to a
-        # frozen window.
-        tk.Label(self, text="A large list can take a minute or two - this is normal.").pack()
+        self._show_wait_screen("Looking up devices - please wait...")
 
     def _show_working_screen(self):
+        self._show_wait_screen("Working - do not close this window...")
+
+    def _show_wait_screen(self, message):
         self._clear_screen()
-        tk.Label(self, text="Working - do not close this window...", font=("Segoe UI", 12)).pack(pady=(40, 5))
-        # Same reassurance as _show_looking_up_screen() above, for the
-        # same reason.
-        tk.Label(self, text="A large list can take a minute or two - this is normal.").pack()
+        tk.Label(self, text=message, font=("Segoe UI", 12)).pack(pady=(40, 5))
+        # A static "please wait" can look like a frozen program, so say up front
+        # that the wait is normal, and show how far it has got after each batch.
+        tk.Label(self, text="A large list can take several minutes - this is normal.").pack()
+        self.progress_label = tk.Label(self, text="")
+        self.progress_label.pack(pady=(10, 0))
 
     # ------------------------------------------------------------------
-    # Background thread: Individual/CSV confirm -> execute -> verify
+    # Background thread: confirmed action -> check -> log -> results screen
     # ------------------------------------------------------------------
-    def _do_list_action(self, action):
-        will_process_serials = [row.serial for row in self.review_rows if row.will_process]
-
-        temp_csv_path, error = gam_calls.write_temp_csv_or_none(will_process_serials)
-        if error:
-            self._show_error_and_return_to_input("Could not prepare the action: " + error)
-            return
-
-        try:
-            result, error = gam_calls.run_gam_or_none(self.settings["gam_path"], gam_runner.build_csv_action_args(temp_csv_path, action))
-            if error:
-                self._show_error_and_return_to_input(error)
-                return
-            if result.returncode != 0:
-                self._show_error_and_return_to_input(
-                    "Running the action failed:\n\n" + (result.stderr or "(gam.exe printed no error output)")
-                )
-                return
-
-            # The mutating action call above reported success (exit code
-            # 0). By design, "success" is never trusted from
-            # gam's own exit code/stdout text alone - a second, independent
-            # lookup verifies the real resulting status of every device
-            # that was just processed. From this point on, if anything
-            # below fails, the error message says so explicitly, since the
-            # real district devices have already been changed - this is
-            # NOT the same situation as the lookup/action calls above
-            # failing before anything happened.
-            post_result, error = gam_calls.run_gam_or_none(self.settings["gam_path"], gam_runner.build_lookup_args(will_process_serials))
-            if error:
-                self._show_error_and_return_to_input(
-                    "The action ran, but verifying the results failed: " + error +
-                    "\n\nCheck device status manually in the Google Admin console."
-                )
-                return
-            if post_result.returncode != 0:
-                self._show_error_and_return_to_input(
-                    "The action ran, but the follow-up status check failed:\n\n" +
-                    (post_result.stderr or "(gam.exe printed no error output)") +
-                    "\n\nCheck device status manually in the Google Admin console."
-                )
-                return
-
-            post_looked_up, error = gam_calls.parse_lookup_or_none(post_result.stdout)
-            if error:
-                self._show_error_and_return_to_input(
-                    "The action ran, but verifying the results failed: " + error +
-                    "\n\nCheck device status manually in the Google Admin console."
-                )
-                return
-
-            results, error = gam_calls.build_results_or_none(self.review_rows, post_looked_up, action)
-            if error:
-                self._show_error_and_return_to_input(error)
-                return
-
-            # A failed log write is deliberately treated as a softer
-            # warning, not a failure of the run itself - per
-            # logging_util.py's CALLER OBLIGATION note, the real action
-            # already succeeded and the verified results are already in
-            # hand, so they are still shown on the results screen even if
-            # the log could not be written.
-            log_path, log_error = gam_calls.write_log_or_warning(self.log_dir, action, results)
-            self.root.after(0, lambda: self._show_results_screen(results, log_path, log_error, action))
-        finally:
-            # Always clean up the temp CSV, whether everything above
-            # succeeded or any step failed and returned early.
-            self._safe_remove_temp_file(temp_csv_path)
-
-    def _safe_remove_temp_file(self, path):
-        try:
-            os.remove(path)
-        except OSError:
-            # A leftover temp file under %TEMP% is a minor housekeeping
-            # issue, not a reason to raise a second error on top of
-            # whatever this run's real result already was (success or
-            # failure) - silently ignored here rather than surfaced.
-            pass
-
-    # ------------------------------------------------------------------
-    # Background thread: Google Sheet confirm -> execute
-    # ------------------------------------------------------------------
-    def _do_sheet_action(self, action, sheet_url_text, column=gam_runner.DEFAULT_SERIAL_COLUMN):
-        try:
-            # Re-parse the URL for the actual gam call (it was already
-            # validated once in _on_look_up_clicked, but parsed again here
-            # per the task design, and wrapped again defensively so this
-            # background thread can never die on an uncaught ValueError
-            # even in the unlikely case something about the URL changed).
-            file_id, gid = sheet_url.parse_sheet_url(sheet_url_text)
-        except ValueError as value_error:
-            self._show_error_and_return_to_input("Could not read the Google Sheet URL: " + str(value_error))
-            return
-
-        try:
-            action_args = gam_runner.build_gsheet_action_args(
-                self.settings["sheet_acting_email"], file_id, gid, action, column)
-        except ValueError as problem:
-            self._show_error_and_return_to_input(str(problem))
-            return
-        result, error = gam_calls.run_gam_or_none(self.settings["gam_path"], action_args)
+    def _do_list_action(self, review_rows, action):
+        # "Success" is never taken from GAM's own answer: device_jobs asks Google
+        # for each device's status afterward, also when GAM reported an error or
+        # ran out of time, because some devices may have changed by then.
+        after, warnings = device_jobs.run_action(
+            self.settings["gam_path"], review_rows, action, self._report_progress)
+        results, error = gam_calls.build_results_or_none(review_rows, after, action)
         if error:
             self._show_error_and_return_to_input(error)
             return
-        if result.returncode != 0:
-            self._show_error_and_return_to_input(
-                gam_runner.explain_missing_header(result.stderr) or
-                "Running the action failed:\n\n" + (result.stderr or "(gam.exe printed no error output)")
-            )
-            return
-
-        # Sheet mode has no local pre-fetched serial list to independently
-        # re-verify against, so per the task design, the raw gam output is
-        # shown directly instead of a verified per-device table, and
-        # logging_util.write_log() is deliberately NOT called here (there
-        # is no ResultRow list to log without per-device verification).
-        self.root.after(0, lambda: self._show_sheet_results_screen(result.stdout))
+        # A failed log write must not hide the results: they are shown with a
+        # warning instead (see gam_calls.write_log_or_warning).
+        log_path, log_error = gam_calls.write_log_or_warning(self.log_dir, action, results)
+        self.root.after(0, lambda: self._show_results_screen(results, log_path, log_error, action, warnings))
 
     # ------------------------------------------------------------------
-    # Screen 3a: results for Individual/CSV modes
+    # Screen 3: results
     # ------------------------------------------------------------------
-    def _show_results_screen(self, results, log_path, log_error, action):
+    def _show_results_screen(self, results, log_path, log_error, action, warnings=()):
+        self.changing = False
         self._clear_screen()
         tk.Label(self, text=actions.label(action) + " - Results", font=("Segoe UI", 14, "bold")).pack(anchor="w")
 
-        tree = ttk.Treeview(self, columns=("previous", "new", "result"), show="tree headings")
-        tree.heading("#0", text="Serial")
-        tree.heading("previous", text="Previous Status")
-        tree.heading("new", text="New Status")
-        tree.heading("result", text="Result")
-        tree.pack(fill="both", expand=True, pady=10)
+        success_count = sum(1 for row in results if row.success)
+        others = [row.serial for row in results if not row.success]
+        unknown = sum(1 for row in results if row.success is None)
+        button_row = ttk.Frame(self)
+        button_row.pack(side="bottom", fill="x", pady=(10, 0))
+        ttk.Button(button_row, text="Done", command=self._build_input_screen).pack(side="right")
+        if others:
+            # Ready to paste back into the serial number box for another try.
+            ttk.Button(button_row, text="Copy the %d other serial(s)" % len(others),
+                       command=lambda: self._copy_text("\n".join(others))).pack(side="right", padx=(0, 5))
 
-        success_count = 0
-        for row in results:
-            if row.success:
-                success_count += 1
-            tree.insert("", "end", text=row.serial, values=(
-                row.previous_status or "", row.new_status or "", "SUCCESS" if row.success else "FAILED"
-            ))
-
-        tk.Label(
-            self, text=str(success_count) + " of " + str(len(results)) + " device(s) succeeded.",
-        ).pack(anchor="w")
-
+        text = "%d of %d device(s) succeeded." % (success_count, len(results))
+        if unknown:
+            text += (" UNKNOWN means the device could not be checked afterward - look at it in the "
+                     "Google Admin console.")
+        tk.Label(self, text=text, wraplength=620, justify="left").pack(anchor="w")
         if actions.is_deprovision(action) and success_count:
-            # What happens next for a device that really was deprovisioned.
             tk.Label(
                 self, wraplength=550, justify="left",
                 text="Deprovisioned devices are no longer managed. To use one again it must be "
                      "wiped and re-enrolled in your domain.",
             ).pack(anchor="w", pady=(5, 0))
-
+        self._show_warnings(warnings)
         if log_error:
-            # Softer warning styling than a hard error - the real results
-            # above are still valid and already visible; only the audit
-            # log write itself failed.
             tk.Label(
                 self, text="WARNING: the log file could not be written: " + log_error,
-                wraplength=550, justify="left", fg="#B00000",
+                wraplength=550, justify="left", fg=_WARNING_COLOUR,
             ).pack(anchor="w", pady=(5, 0))
         else:
             tk.Label(self, text="Log file: " + log_path, wraplength=550, justify="left").pack(anchor="w", pady=(5, 0))
 
-        ttk.Button(self, text="Done", command=self._build_input_screen).pack(anchor="e", pady=(10, 0))
+        tree = self._make_table((
+            ("serial", "Serial", 140), ("previous", "Previous Status", 130), ("new", "New Status", 130),
+            ("result", "Result", 110)))
+        for row in results:
+            tree.insert("", "end", text=row.serial, values=(
+                row.previous_status or "", row.new_status or "", workflow.result_word(row)))
 
-    # ------------------------------------------------------------------
-    # Screen 3b: results for Google Sheet mode (raw gam output, no table)
-    # ------------------------------------------------------------------
-    def _show_sheet_results_screen(self, raw_output):
-        self._clear_screen()
-        tk.Label(self, text="Google Sheet Action Complete", font=("Segoe UI", 14, "bold")).pack(anchor="w")
-
-        text_box = tk.Text(self, height=18)
-        text_box.insert("1.0", raw_output)
-        # Read-only after inserting the text - this is gam's own output for
-        # the record, not something the admin should be able to edit.
-        text_box.configure(state="disabled")
-        text_box.pack(fill="both", expand=True, pady=10)
-
-        tk.Label(
-            self,
-            text="No structured log was written for this run - Sheet-mode results are not "
-                 "independently re-verified per device the way Individual/CSV mode results "
-                 "are, so there is no ResultRow list to log. The gam output above is the "
-                 "record of what gam.exe reported for this run. The Logs folder for other "
-                 "runs (Individual/CSV mode) is: " + self.log_dir,
-            wraplength=550, justify="left",
-        ).pack(anchor="w")
-
-        ttk.Button(self, text="Done", command=self._build_input_screen).pack(anchor="e", pady=(10, 0))
+    def _copy_text(self, text):
+        # Puts text on the clipboard.
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
 
     # ------------------------------------------------------------------
     # Small helpers
     # ------------------------------------------------------------------
+    def _on_close(self):
+        # Closing the window while devices are being changed would leave a list
+        # half done, with no results and no log, so ask first.
+        if self.changing and not messagebox.askyesno(
+                APP_TITLE,
+                "Devices are being changed right now. If you close the window, the rest of the list "
+                "is not done, and there will be no results and no log file.\n\nClose anyway?",
+                icon="warning", default="no"):
+            return
+        self.root.destroy()
+
     def _run_in_background(self, target):
         # daemon=True so a still-running background thread (e.g. gam.exe
         # genuinely hung) does not prevent the whole process from exiting
@@ -1022,6 +855,7 @@ class ChromebookToggleApp(tk.Frame):
         self.root.after(0, lambda: self._show_error_and_reset(message))
 
     def _show_error_and_reset(self, message):
+        self.changing = False
         if gam_signin.signin_can_fix(message):
             # GAM's own sign-in is missing or expired. The person usually
             # cannot run "gam oauth update" by hand, so offer the window that

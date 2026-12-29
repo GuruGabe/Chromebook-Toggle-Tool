@@ -45,25 +45,32 @@ running it to type a GAM command or know GAM exists.
 ## What it actually does
 
 - **Three ways to give it a device list:**
-  - Type or paste serial numbers, one per line.
+  - Type or paste serial numbers - one per line, or separated by commas,
+    spaces or tabs.
   - Point it at a CSV file. The serial column is found automatically (GAM's
     own `serialNumber`, or `Serial`, `Serial Number` and similar, any
     capitalization); if your file uses another heading, pick the column in the
     **Serial column** list after clicking Browse.
-  - Paste a Google Sheet URL. The sheet's serial column must match the
-    **Serial column** box *exactly* - it starts as `serialNumber`, which is
-    what GAM calls it when it downloads Chromebooks to a sheet. Type another
-    heading if yours differs, or click **Check columns** to read the sheet's
-    real headings. The sheet must be shared with the Google account configured
-    in `settings.ini`.
-- **Reviews before it acts.** For individual/CSV input, it looks up every
-  device's current status first and shows a table of what will happen -
-  including devices that don't exist or are already in the target state,
-  which get skipped with a reason, not silently processed.
+  - Paste a Google Sheet URL (open the tab that holds the serial numbers and
+    copy the address from the browser). The serial column is found the same
+    way; **Check columns** shows the sheet's headings if you want to pick
+    one. The sheet must be shared with the Google account configured in
+    `settings.ini`.
+- **Reviews before it acts - always.** It looks up every device first and
+  shows a table with its status, asset ID, location, user and
+  organizational unit, and what will happen to it. Devices that don't exist
+  or are already in the target state are skipped with a reason, not silently
+  processed. Since 1.8 this includes Google Sheets.
+- **Changes exactly the devices you reviewed.** Google finds a serial number
+  by how it *starts*, so one with its last characters missing can match
+  dozens of Chromebooks. The tool only accepts a device whose serial matches
+  completely, points out ones that look cut off, and sends the action by
+  Google's own device ID.
 - **Verifies its own results.** After running the action, it looks each
   device up again and compares before/after status - "success" in the
   results screen means the change was actually confirmed, not just that
-  GAM didn't return an error.
+  GAM didn't return an error. That check also runs when GAM stops with an
+  error or runs out of time, so you always see which devices changed.
 - **Logs locally.** Every run writes a timestamped CSV to a `Logs\` folder
   next to the app (no device passwords or user PII beyond the serial
   number and its Workspace-assigned annotated fields).
@@ -74,9 +81,7 @@ running it to type a GAM command or know GAM exists.
   [Turning on Deprovision](#turning-on-deprovision)). When it is on, you
   choose a reason (retiring the device, replacing it with the same or a
   different model, or an upgrade transfer), see a red warning on the review
-  screen, and must type the word `DEPROVISION` before the button works. In
-  Google Sheet mode there is no preview, so the confirmation shows the sheet's
-  address and warns about that loudly.
+  screen, and must type the word `DEPROVISION` before the button works.
 - **Renews GAM's sign-in for you.** If GAM says it needs you to sign in
   again, the **GAM** menu opens a window that runs `gam oauth update` (or
   `oauth create`) - no command line or PowerShell needed. See
@@ -157,7 +162,8 @@ uses that.)
   Individual-entry and CSV input don't use this value at all, so you
   can skip this if you'll only ever use those two modes.
 - `serial_column` - the heading of the serial-number column in a Google
-  Sheet; `serialNumber` by default (GAM's own name for it).
+  Sheet; `serialNumber` by default (GAM's own name for it). Other serial-like
+  headings are found by themselves.
 - `allow_deprovision` - `false` by default; see
   [Turning on Deprovision](#turning-on-deprovision).
 - `check_for_updates` - `true` by default; set `false` to stop the daily
@@ -327,9 +333,7 @@ a reason, which GAM records in Google:
 Safeguards: the review screen is red and says the action is permanent; the
 confirm button only works after you type `DEPROVISION`; devices that are
 already deprovisioned are skipped; each device is verified afterward like any
-other action. In Google Sheet mode there is no per-device preview (GAM reads
-the sheet at the moment you confirm), so the confirmation shows the sheet's
-address and you must type the word to continue - **check the sheet first.**
+other action.
 
 Because it cannot be undone, test Deprovision on a device you are happy to
 lose, not on one in service.
@@ -377,10 +381,9 @@ updater, so install 1.4 or newer by hand once.
   the tool.
 - **Deprovision is permanent** and hidden unless IT turns it on; read
   [Turning on Deprovision](#turning-on-deprovision) first.
-- **You always see a review screen before anything changes** for
-  Individual/CSV input. Google Sheet mode has no per-device preview (GAM
-  reads the sheet directly at the moment you confirm) - double-check the
-  sheet's contents before confirming.
+- **You always see a review screen before anything changes**, whichever way
+  you gave the list. Read it: the count at the bottom and the *User* and
+  *Organizational Unit* columns are the quickest way to spot a wrong list.
 - **Results are independently verified**, not just assumed from GAM's exit
   code - see [What it actually does](#what-it-actually-does) above.
 - **Test with one device first** when setting this up in a new
@@ -523,12 +526,15 @@ xattr -dr com.apple.quarantine /Applications/ChromebookToggle.app
 | Symptom | Fix |
 |---------|-----|
 | "gam.exe was not found at: ..." on startup | GAM7 isn't installed at the path configured in `settings.ini`, or the network path its own config depends on is unreachable. |
-| CSV rejected with a column-header error | The file needs a column named `Serial` or `SerialNumber` (any capitalization) in its header row. |
-| Google Sheet fails to read | Confirm the sheet is shared with the account set as `sheet_acting_email` in `settings.ini`, and that its header row has a column named exactly `Serial`. |
+| "has no column named ..." or "must have a Serial ... column" | The message lists the headings that are there. Pick the right one in the **Serial column** list. The headings must be in the first row. |
+| "Not found - cut off? N serial(s) start with it" | Part of that serial number is missing. Compare it with the label on the device or the Admin console. |
+| "Could not be looked up" on some rows | GAM did not answer for that part of the list (the note under the table has its message). Look those up again; they are not necessarily missing. |
+| A result says UNKNOWN | The action was sent, but the device could not be checked afterward. Look at it in the Google Admin console. |
+| Google Sheet fails to read | Confirm the sheet is shared with the account set as `sheet_acting_email` in `settings.ini`. |
+| "That Google Sheet has no tab with the number ..." | Open the sheet, click the tab that holds the serial numbers, and copy the address again. |
 | No Deprovision choice in the window | Deprovision is off by default. See [Turning on Deprovision](#turning-on-deprovision). |
 | "cannot update itself" | The copy is run from source, or sits in a folder the app is not allowed to change. Download the new release from the Releases page. |
 | "no published checksum" when updating | The release notes lack a `SHA-256 (<file>):` line for your file, so the app will not install it. Download it by hand from the Releases page. |
-| "Header \"Serial\" not found in CSV headers" (Google Sheet mode) | The sheet's serial column is not called what the **Serial column** box says. Click **Check columns**, or type the exact heading (capital letters count). |
 | "Reauthentication is needed", "invalid_grant" or "No Client Access allowed" | GAM's Google sign-in expired or is missing. Use **GAM -> GAM sign-in** in the menu bar (see [Renewing GAM's sign-in](#renewing-gams-sign-in-no-command-line-needed)). |
 | "Windows protected your PC" on launch | The app isn't code-signed. Click **More info -> Run anyway**. |
 | `Tcl data directory _tcl_data not found` (building yourself) | Run `extract_tcl.py` before PyInstaller, or just use `Build-EXE.bat`. |

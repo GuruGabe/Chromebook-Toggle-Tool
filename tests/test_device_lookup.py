@@ -73,13 +73,13 @@ SAMPLE_MULTI_DEVICE_JSON_WITH_ONE_BAD_LINE = """
 """
 
 
-class TestParseLookupJson(unittest.TestCase):
+class TestParseDevices(unittest.TestCase):
 
     def test_parses_single_device_object(self):
         # A bare JSON object (one device) must come back as a one-entry
         # dict keyed by the UPPER-CASED serial, with every sub-key renamed
         # to the snake_case names the rest of this tool's modules expect.
-        result = device_lookup.parse_lookup_json(SAMPLE_SINGLE_DEVICE_JSON)
+        result = {d["serial"]: d for d in device_lookup.parse_devices(SAMPLE_SINGLE_DEVICE_JSON)[0]}
         self.assertIn("5CD1234ABC", result)
         entry = result["5CD1234ABC"]
         self.assertEqual(entry["status"], "DEPROVISIONED")
@@ -94,7 +94,7 @@ class TestParseLookupJson(unittest.TestCase):
         # See the fixture's comment above and device_lookup.py's module
         # Notes for the live verification record this replaced the old,
         # wrong, JSON-array fixture with.
-        result = device_lookup.parse_lookup_json(SAMPLE_MULTI_DEVICE_JSON)
+        result = {d["serial"]: d for d in device_lookup.parse_devices(SAMPLE_MULTI_DEVICE_JSON)[0]}
         self.assertEqual(
             set(result.keys()), {"5CD5678DEF", "5CD9012GHI", "5CD3456JKL"}
         )
@@ -106,42 +106,13 @@ class TestParseLookupJson(unittest.TestCase):
             result["5CD3456JKL"]["annotated_user"], "asmith@example.com"
         )
 
-    def test_multi_device_ndjson_with_one_bad_line_raises_value_error(self):
-        # Confirms the ONE-BAD-LINE-AMONG-GOOD-ONES error-handling decision
-        # documented above parse_lookup_json() in device_lookup.py: one
-        # malformed line among otherwise-valid NDJSON lines fails the whole
-        # call with ValueError, rather than silently returning results for
-        # just the two good lines and dropping the bad one.
-        #
-        # Also asserts the exception message names the correct 1-based line
-        # number (3, not 2) - line 1 of the fixture is the blank line right
-        # after the opening triple-quote, line 2 is the first good device,
-        # and line 3 is "{this is not valid json at all}", the bad one.
-        # Checking assertRaises(ValueError) alone would not catch a future
-        # regression that reports the wrong line number, since any
-        # ValueError would still make that bare assertion pass.
-        with self.assertRaises(ValueError) as raised:
-            device_lookup.parse_lookup_json(
-                SAMPLE_MULTI_DEVICE_JSON_WITH_ONE_BAD_LINE
-            )
-        self.assertIn("line 3", str(raised.exception))
-
-    def test_ignores_unexpected_extra_keys_like_deviceid(self):
-        # The real live call's output included "deviceId" even though it was
-        # never in the requested "fields" list - confirms a stray/unasked-for
-        # key does not raise or otherwise break parsing; it is just dropped.
-        result = device_lookup.parse_lookup_json(SAMPLE_SINGLE_DEVICE_JSON)
-        entry = result["5CD1234ABC"]
-        self.assertNotIn("deviceId", entry)
-        self.assertNotIn("device_id", entry)
-
     def test_missing_keys_default_to_empty_string_not_a_crash(self):
         # A device entry that is missing one of the sub-keys this tool
         # normally asks for (e.g. a stripped-down fields= list, or a future
         # GAM version that renames/omits something) must not raise - it
         # should come back as "" for that field, same as .get(key, "") does.
         sparse_json = '{"serialNumber": "ZZZ999"}'
-        result = device_lookup.parse_lookup_json(sparse_json)
+        result = {d["serial"]: d for d in device_lookup.parse_devices(sparse_json)[0]}
         entry = result["ZZZ999"]
         self.assertEqual(entry["status"], "")
         self.assertEqual(entry["org_unit_path"], "")
@@ -164,67 +135,27 @@ class TestParseLookupJson(unittest.TestCase):
             '{"serialNumber": null, "status": "ACTIVE"}\n'
             '{"serialNumber": "ZZZ999", "status": "DISABLED"}'
         )
-        result = device_lookup.parse_lookup_json(ndjson_with_null_serial)
+        result = {d["serial"]: d for d in device_lookup.parse_devices(ndjson_with_null_serial)[0]}
         self.assertNotIn("NONE", result)
         self.assertEqual(set(result.keys()), {"ZZZ999"})
 
-    def test_empty_string_raises_value_error(self):
-        # Defense-in-depth: per gam_runner.py's CALLER OBLIGATION notes, the
-        # normal flow only calls this function after confirming
-        # result.returncode == 0, but this function does not control that -
-        # if it is ever handed empty/garbage text anyway (e.g. the pre-flight
-        # check in a later task is somehow bypassed, or gam prints a plain-
-        # text error instead of JSON), an empty string has no lines to parse
-        # and would otherwise silently come back as an empty dict rather than
-        # surfacing that something is wrong. parse_lookup_json() checks for
-        # this explicitly and raises ValueError, matching the same "one
-        # exception type the GUI has to catch, with context added" pattern
-        # serials.py already established for its own external-input boundary
-        # functions.
-        with self.assertRaises(ValueError):
-            device_lookup.parse_lookup_json("")
+    def test_the_device_id_is_kept(self):
+        # The action is sent by this ID (see gam_runner.build_csv_action_args).
+        device = device_lookup.parse_devices(SAMPLE_SINGLE_DEVICE_JSON)[0][0]
+        self.assertEqual(device["device_id"], "8b1e6a5e-10a8-46b1-9cb0-1a620c76d0b5")
 
-    def test_non_json_text_raises_value_error(self):
-        # Same reasoning as the empty-string case above, but for a
-        # non-empty string that still is not valid JSON on its one line
-        # (e.g. gam printed a plain-text error message like "ERROR: not
-        # found" to stdout instead of formatjson output).
-        with self.assertRaises(ValueError):
-            device_lookup.parse_lookup_json("ERROR: 5CD1234ABC, does not exist")
+    def test_one_damaged_line_keeps_the_others_and_is_counted(self):
+        devices, unreadable = device_lookup.parse_devices(SAMPLE_MULTI_DEVICE_JSON_WITH_ONE_BAD_LINE)
+        self.assertEqual([d["serial"] for d in devices], ["5CD5678DEF", "5CD3456JKL"])
+        self.assertEqual(unreadable, 1)
 
-    def test_unexpected_line_json_shape_raises_value_error(self):
-        # A line that is valid JSON but not a device object (e.g. a lone
-        # JSON number) - not something json.loads() itself rejects, so this
-        # has to be checked explicitly per line rather than relying on
-        # JSONDecodeError to catch it.
-        with self.assertRaises(ValueError):
-            device_lookup.parse_lookup_json("42")
+    def test_no_text_means_no_device_matched(self):
+        for nothing in ("", "\n \n", None):
+            self.assertEqual(device_lookup.parse_devices(nothing), ([], 0))
 
-    def test_line_that_is_a_json_array_raises_value_error(self):
-        # Regression test for a code-review finding against the original
-        # (pre-NDJSON) implementation: a JSON array whose elements are not
-        # device objects (e.g. plain strings) used to reach entry.get(...)
-        # in the per-entry loop and raise a raw, uncaught AttributeError
-        # ('str' object has no attribute 'get') instead of the ValueError
-        # this module's docstring promises callers only ever have to catch.
-        # Under the current line-based parser, a line that parses to a list
-        # rather than a device object is caught by the same
-        # "not isinstance(entry, dict)" check used for any other wrong-shape
-        # line - reproduces the exact input from the original review report,
-        # now as a single NDJSON line rather than a whole-input JSON array.
-        with self.assertRaises(ValueError):
-            device_lookup.parse_lookup_json('["5CD1234ABC", "9XY12345AB"]')
-
-    def test_none_raw_text_raises_value_error_not_type_error(self):
-        # Regression test for a code-review finding: json.loads(None) raises
-        # TypeError, not json.JSONDecodeError, which would have slipped
-        # past the try/except in parse_lookup_json() and broken the "callers
-        # only need to catch ValueError" contract. gam_runner's subprocess
-        # always yields a str, so this is a low-probability defensive check
-        # rather than an expected real-world path, but it is still not
-        # allowed to raise something other than ValueError.
-        with self.assertRaises(ValueError):
-            device_lookup.parse_lookup_json(None)
+    def test_lines_that_are_not_devices_are_counted(self):
+        text = 'ERROR: something\n42\n["5CD1234ABC"]\n{"status": "ACTIVE"}\n'
+        self.assertEqual(device_lookup.parse_devices(text), ([], 4))
 
     def test_action_target_status_mapping(self):
         # GamCommands.txt:2468-2478 - disable/reenable are the only two

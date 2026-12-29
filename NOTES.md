@@ -1,6 +1,6 @@
 # Chromebook Toggle Tool - Development Notes
 
-## Status (v1.7)
+## Status (v1.8)
 
 - Small Python/tkinter application, standard library only, packaged with
   PyInstaller for Windows, macOS and Linux.
@@ -10,10 +10,9 @@
 - Deprovision is hidden unless `allow_deprovision = true` in `settings.ini`
   (also set by the Windows installer's tick-box or `/ALLOWDEPROV=1`). It is
   permanent, so it needs a reason, a red review screen and a typed
-  confirmation word; Sheet mode (no preview) shows the sheet URL and warns.
-- Serial column: Google Sheet mode defaults to GAM's own `serialNumber` heading
-  (`serial_column` setting; editable box + read-only Check columns button);
-  CSV mode auto-detects the column or lets the person pick one.
+  confirmation word.
+- Serial column: found by itself in CSV files and Google Sheets (same code,
+  `serials.py`); a column a person names must exist and is never swapped.
 - Deprovision can be changed after install with `--set-deprovision on|off|clear`
   (`policy.py`): machine-wide policy (HKLM\SOFTWARE\Policies\ChromebookToggle,
   macOS plist, /etc file) that overrides settings.ini; Windows self-elevates.
@@ -31,7 +30,7 @@
   (`installer/build-linux-packages.sh`). GitHub Actions
   (`.github/workflows/`) run the tests on every push and build every release
   asset; see `docs/RELEASING.md`.
-- 248 automated unit tests (`python -m unittest discover -s tests -t .`),
+- More than 370 automated unit tests (`python -m unittest discover -s tests -t .`),
   covering every module except the tkinter GUI itself. The updater tests use
   a small local stand-in for GitHub (`tests/helpers.py`) - no real network.
 - Every GAM command this tool builds was checked directly against GAM7's own
@@ -50,7 +49,22 @@
   is now UTF-8 and keeps all its values on every save. Instructions only:
   the app never changes permissions (that would need elevation).
 
+- 1.8 (12-29-2026): `device_jobs.py` holds the work between the window and GAM.
+  Why it exists: `cros_sn <serial>` is a "starts with" search (GAM turns it into
+  the query `id:<serial>`). Checked read-only on a real tenant: a serial minus
+  its last character returned 26 devices, and exit code 0. Until 1.7, Google
+  Sheet mode sent `update cros cros_sn ~<column>` with no review, so one cut-off
+  cell would have changed all of them. Now every list is looked up first,
+  only complete matches are used, and the action goes by device ID
+  (`update cros ~DeviceId`, confirmed with an ID that does not exist: "Disable
+  Failed: Device not found"; GAM ends with 0 even then).
+  A sheet is read with `user <account> get drivefile id:<file> csvsheet id:<gid>
+  targetname -`. Measured: 100 devices looked up in 58 seconds.
+
 ## What has NOT been verified on real systems
+
+- 1.8's action by device ID has run against a device ID that does not exist,
+  not yet against a real Chromebook. Try one device first.
 
 - The folder warning's window (1.7) was exercised hidden, with stand-in
   findings; the "secure" commands were run for real on a test folder (with
@@ -65,32 +79,15 @@
 
 ## Roadmap / ideas
 
-- Preserve partial lookup results if one device in a large batch returns
-  malformed data, instead of failing the whole batch (currently a
-  deliberate tradeoff - see the comment above `parse_lookup_json` in
-  `device_lookup.py`).
 - A shared/network copy of the local audit log, for organizations where
   the people running this tool do have shared-folder access (currently
   local-only by design for the tool's original use case).
-- A pre-action review table for Google Sheet mode (currently Sheet mode
-  reads the sheet directly at execution time, so there is no local list to
-  preview beforehand without reading the sheet a second way first).
 
 ## Known limitations
 
-- Deprovision cannot be undone, and Google Sheet mode cannot preview it.
-- Google Sheet mode's header column must be spelled exactly `Serial`
-  (case-sensitive); CSV files are more forgiving (`Serial` or
-  `SerialNumber`, any case), since the tool reads and re-normalizes those
-  locally before handing them to GAM.
+- Deprovision cannot be undone.
 - No organizational-unit/campus restriction is enforced by the tool itself
   - it relies entirely on the operator's own Google Workspace permissions.
-- If a single line of a multi-device GAM lookup response is malformed, the
-  whole lookup call fails rather than returning partial results (see
-  Roadmap above).
-- Two runs completed within the same second will overwrite each other's
-  local log file (unlikely in practice, since this is a human-driven,
-  click-through-a-review-screen tool, not something run in a loop).
 - Versions 1.3 and earlier have no updater; people install 1.4 by hand once.
 - Linux .deb/.rpm installs cannot update silently (root-owned `/opt`); the
   app shows the `sudo` command instead.

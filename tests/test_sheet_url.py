@@ -85,21 +85,21 @@ class TestParseSheetUrl(unittest.TestCase):
         file_id, gid = sheet_url.parse_sheet_url(url)
         self.assertEqual(file_id, "1AbCdEfGhIjKlMnOpQrStUvWxYz")
         self.assertEqual(gid, "987654321")
-
-    def test_bare_query_string_gid_is_ignored_defaults_to_zero(self):
-        # Locks in a deliberate design decision (documented in
-        # sheet_url.py's module docstring): a bare "?gid=" query parameter
-        # is NOT extracted, only "#gid=" (optionally preceded by other
-        # query params). This is not a real shape Google produces in the
-        # modern URL scheme, so a URL that happens to look like this must
-        # fall back to the "0" default rather than picking up "99" - this
-        # guards against re-widening _GID_PATTERN to "[#&?]gid=" again,
-        # which was tried and reverted once already in this file's
-        # history after review found no real-world evidence for it.
+    def test_gid_in_the_query_only_is_used(self):
+        # An address that lost the part after "#". Up to 1.7 this silently meant
+        # the first tab - the wrong devices.
         url = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit?gid=99"
-        file_id, gid = sheet_url.parse_sheet_url(url)
-        self.assertEqual(file_id, "1AbCdEfGhIjKlMnOpQrStUvWxYz")
-        self.assertEqual(gid, "0")
+        self.assertEqual(sheet_url.parse_sheet_url(url), ("1AbCdEfGhIjKlMnOpQrStUvWxYz", "99"))
+
+    def test_googles_current_address_form_and_the_hash_one_wins(self):
+        base = "https://docs.google.com/spreadsheets/d/1AbC/edit?gid=5"
+        self.assertEqual(sheet_url.parse_sheet_url(base + "#gid=5"), ("1AbC", "5"))
+        self.assertEqual(sheet_url.parse_sheet_url(base + "#gid=77"), ("1AbC", "77"))
+        self.assertEqual(sheet_url.parse_sheet_url(base + "#range=A1&gid=78"), ("1AbC", "78"))
+
+    def test_another_parameter_ending_in_gid_is_not_the_tab(self):
+        url = "https://docs.google.com/spreadsheets/d/1AbC/edit?ouidgid=5"
+        self.assertEqual(sheet_url.parse_sheet_url(url), ("1AbC", "0"))
 
 
 if __name__ == "__main__":

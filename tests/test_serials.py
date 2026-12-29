@@ -49,6 +49,11 @@ class TestParseMultilineSerials(unittest.TestCase):
         result = serials.parse_multiline_serials(text)
         self.assertEqual(result, ["ABC123", "DEF456"])
 
+    def test_commas_spaces_tabs_and_semicolons_separate_serials_too(self):
+        text = "abc123, def456;ghi789\tjkl012 mno345\n"
+        self.assertEqual(serials.parse_multiline_serials(text),
+                         ["ABC123", "DEF456", "GHI789", "JKL012", "MNO345"])
+
     def test_empty_text_returns_empty_list(self):
         self.assertEqual(serials.parse_multiline_serials(""), [])
 

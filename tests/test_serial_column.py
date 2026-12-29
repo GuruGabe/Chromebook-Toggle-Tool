@@ -9,50 +9,28 @@ import os
 import tempfile
 import unittest
 
-from chromebook_toggle import config, gam_runner, serials
+from chromebook_toggle import config, serials
 
-REAL_CSVTEST = (
-    "The CSV file (C:\Temp\t.csv) has the following headers:\n"
-    "  serialNumber\n"
-    "  status\n"
-    "  orgUnitPath\n"
-    "Here are the first 2 commands GAM will run\n"
-    "  gam update cros cros_sn ABC123 action disable\n")
+class TestSheetText(unittest.TestCase):
+    # A Google Sheet arrives as CSV text and is read by the same code as a file.
+    SHEET = "Asset Tag,Serial Number,Room\r\n1,aaa111,12\r\n2,,13\r\n3,AAA111,14\r\n4,bbb222,15\r\n"
 
-REAL_MISSING = ('Command: gam csvtest t.csv gam update cros cros_sn >>>~Serial<<< action disable\n\n'
-                'ERROR: Header "Serial" not found in CSV headers of "serialNumber,status,orgUnitPath".\n')
-
-
-class TestSheetColumn(unittest.TestCase):
-    def test_default_is_gams_own_header(self):
+    def test_the_starting_column_is_gams_own_header(self):
         self.assertEqual(config.default_settings()["serial_column"], "serialNumber")
-        args = gam_runner.build_gsheet_action_args("a@example.com", "F", "0", "disable")
-        self.assertIn("~serialNumber", args)
 
-    def test_a_chosen_column_is_used_exactly(self):
-        args = gam_runner.build_gsheet_action_args("a@example.com", "F", "0", "disable", column="Serial Number")
-        self.assertEqual(args[args.index("cros_sn") + 1], "~Serial Number")
+    def test_the_heading_is_found_whatever_its_capitals_and_spaces(self):
+        self.assertEqual(serials.serials_in_text(self.SHEET, "The sheet", "serialNumber"), ["AAA111", "BBB222"])
+        self.assertEqual(serials.headers_in_text(self.SHEET, "The sheet"), ["Asset Tag", "Serial Number", "Room"])
 
-    def test_bad_column_names_are_refused(self):
-        for bad in ("", "   ", "a\nb", "a\x00b"):
-            with self.assertRaises(ValueError):
-                gam_runner.clean_column_name(bad)
-        self.assertEqual(gam_runner.clean_column_name("  Serial  "), "Serial")
+    def test_a_named_column_that_is_missing_is_never_swapped_for_another(self):
+        with self.assertRaises(ValueError) as caught:
+            serials.serials_in_text(self.SHEET, "The sheet", "Old Serials")
+        self.assertIn("The sheet has no column named 'Old Serials'", str(caught.exception))
+        self.assertIn("Asset Tag, Serial Number, Room", str(caught.exception))
 
-    def test_columns_command_is_read_only(self):
-        self.assertEqual(gam_runner.build_gsheet_columns_args("a@example.com", "F", "7"),
-                         ["csvtest", "gsheet", "a@example.com", "id:F", "id:7", "gam", "version"])
-
-    def test_parse_real_csvtest_headers(self):
-        self.assertEqual(gam_runner.parse_csvtest_headers(REAL_CSVTEST), ["serialNumber", "status", "orgUnitPath"])
-        self.assertEqual(gam_runner.parse_csvtest_headers("ERROR: nope"), [])
-        self.assertEqual(gam_runner.parse_csvtest_headers(None), [])
-
-    def test_missing_header_error_is_explained_with_the_real_columns(self):
-        text = gam_runner.explain_missing_header(REAL_MISSING)
-        self.assertIn('no column named "Serial"', text)
-        self.assertIn("serialNumber, status, orgUnitPath", text)
-        self.assertEqual(gam_runner.explain_missing_header("ERROR: Device not found"), "")
+    def test_blank_text_is_an_error_not_an_empty_list(self):
+        with self.assertRaises(ValueError):
+            serials.serials_in_text("", "The sheet")
 
 
 class TestPickSerialColumn(unittest.TestCase):
@@ -78,6 +56,27 @@ class TestCsvColumn(unittest.TestCase):
         with open(path, "w", newline="", encoding="utf-8") as handle:
             handle.write(text)
         return path
+
+    def _bytes(self, data):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        path = os.path.join(folder, "t.csv")
+        with open(path, "wb") as handle:
+            handle.write(data)
+        return path
+
+    def test_files_saved_by_excel_in_its_other_formats(self):
+        # Plain "CSV" in the PC's code page: 0xE9 is an accented e, which is not
+        # valid UTF-8. Up to 1.7 this file could not be read at all.
+        self.assertEqual(serials.read_csv_serials(self._bytes(b"Serial,User\r\nabc123,Ren\xe9e\r\n")), ["ABC123"])
+        # "Unicode Text": UTF-16 with tabs.
+        self.assertEqual(serials.read_csv_serials(self._bytes("Serial\tUser\r\nabc123\tx\r\n".encode("utf-16"))), ["ABC123"])
+        # Semicolons, as Excel writes in some countries.
+        self.assertEqual(serials.read_csv_serials(self._bytes(b"User;Serial\r\nx;abc123\r\n")), ["ABC123"])
+
+    def test_a_short_row_is_skipped(self):
+        path = self._csv("Room,Serial\n1,AAA111\n2\n\n3,BBB222\n")
+        self.assertEqual(serials.read_csv_serials(path), ["AAA111", "BBB222"])
 
     def test_gams_own_download_header_works_automatically(self):
         path = self._csv("serialNumber,status\nabc1,ACTIVE\ndef2,ACTIVE\n")

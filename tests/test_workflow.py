@@ -138,6 +138,19 @@ class TestBuildResults(unittest.TestCase):
         self.assertEqual(results[1].new_status, "ACTIVE")
 
 
+class TestReasonsAndUnknown(unittest.TestCase):
+
+    def test_a_known_problem_is_the_reason_instead_of_not_found(self):
+        row = workflow.build_review(["ABC12"], {}, "disable", {"ABC12": "may be cut off"})[0]
+        self.assertEqual((row.will_process, row.skip_reason), (False, "may be cut off"))
+
+    def test_a_device_missing_from_the_check_is_unknown(self):
+        rows = [workflow.ReviewRow("ABC123", True, "ACTIVE", True, None)]
+        result = workflow.build_results(rows, {}, "disable")[0]
+        self.assertIsNone(result.success)
+        self.assertEqual(workflow.result_word(result), "UNKNOWN")
+
+
 class TestInvalidAction(unittest.TestCase):
 
     def test_build_review_raises_keyerror_on_unknown_action(self):

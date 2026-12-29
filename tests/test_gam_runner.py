@@ -21,50 +21,20 @@ class TestBuildArgs(unittest.TestCase):
             "info", "cros", "cros_sn", "ABC123,DEF456",
             "fields", gam_runner.LOOKUP_FIELDS, "formatjson",
         ])
+    def test_an_action_goes_by_device_id_never_by_serial(self):
+        # GAM matches a serial by how it starts, so an action sent by serial could
+        # change other devices too. ~DeviceId without cros_sn in front is what GAM
+        # reads as a device ID. Literal strings on purpose.
+        args = gam_runner.build_csv_action_args("devices.csv", "disable")
+        self.assertEqual(args, ["csv", "devices.csv", "gam", "update", "cros", "~DeviceId", "action", "disable"])
+        self.assertNotIn("cros_sn", args)
 
-    def test_build_csv_action_args_includes_cros_sn_prefix_before_serial_token(self):
-        # Regression test for a confirmed production bug (fixed
-        # 08-10-2026, see gam_runner.py's build_csv_action_args comment
-        # block): the "cros_sn" token MUST appear immediately before
-        # "~Serial" - without it, gam parses the substituted serial as a
-        # bare CrOSIDList (Google internal device ID) instead of a serial
-        # number per GamCommands.txt:1096-1098's <CrOSEntity> grammar, and
-        # the resulting "gam update cros" call silently fails per-row
-        # against every real device (this is exactly what happened to
-        # Gabe's real 8-device disable attempt). Do not remove "cros_sn"
-        # from this expected list even though it looks redundant next to
-        # "~Serial" - it is load-bearing. Named so this specific
-        # regression is obvious from a bare test-runner failure list,
-        # without needing to open this file.
-        #
-        # Deliberately asserts against the literal "cros_sn" string, not
-        # gam_runner.CROS_SN_PREFIX - a test that compares the module's
-        # constant against itself would still pass even if that constant
-        # were ever accidentally changed to the wrong value, defeating
-        # the whole point of this regression test.
-        args = gam_runner.build_csv_action_args(r"C:\temp\serials.csv", "disable")
-        self.assertEqual(args, [
-            "csv", r"C:\temp\serials.csv",
-            "gam", "update", "cros", "cros_sn", "~Serial", "action", "disable",
-        ])
+    def test_the_check_afterward_goes_by_device_id(self):
+        self.assertEqual(gam_runner.build_id_lookup_args(["id1", "id2"]),
+                         ["info", "cros", "id1,id2", "fields", gam_runner.LOOKUP_FIELDS, "formatjson"])
 
-    def test_build_gsheet_action_args_includes_cros_sn_prefix_before_serial_token(self):
-        # Regression test for the same confirmed production bug as
-        # test_build_csv_action_args_includes_cros_sn_prefix_before_serial_token()
-        # above (see that test's comment and gam_runner.py's
-        # build_gsheet_action_args comment block) - the Sheet-driven
-        # action builder had the identical missing-"cros_sn" defect and
-        # would silently fail the same way.
-        # Same reasoning as the CSV test above: asserts the literal
-        # "cros_sn" string, not gam_runner.CROS_SN_PREFIX, so this test
-        # still catches the constant itself being set wrong.
-        args = gam_runner.build_gsheet_action_args(
-            "gam-admin@example.com", "1AbCdEf", "123", "reenable"
-        )
-        self.assertEqual(args, [
-            "csv", "gsheet", "gam-admin@example.com", "id:1AbCdEf", "id:123",
-            "gam", "update", "cros", "cros_sn", "~serialNumber", "action", "reenable",
-        ])
+    def test_the_lookup_asks_for_the_device_id(self):
+        self.assertIn("deviceid", gam_runner.LOOKUP_FIELDS.split(","))
 
 
 class TestRunGam(unittest.TestCase):
@@ -82,7 +52,7 @@ class TestRunGam(unittest.TestCase):
             [r"C:\GAM7\gam.exe", "info", "cros", "cros_sn", "ABC123"],
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
-            timeout=180, check=False,
+            timeout=180, stdin=subprocess.DEVNULL, check=False, **gam_runner._no_window(),
         )
         self.assertEqual(result.returncode, 0)
 
@@ -103,7 +73,7 @@ class TestRunGam(unittest.TestCase):
             [r"C:\GAM7\gam.exe", "info", "cros", "cros_sn", "ABC123"],
             capture_output=True, text=True,
             encoding="utf-8", errors="replace",
-            timeout=600, check=False,
+            timeout=600, stdin=subprocess.DEVNULL, check=False, **gam_runner._no_window(),
         )
 
     @mock.patch("chromebook_toggle.gam_runner.subprocess.run")
@@ -133,6 +103,15 @@ class TestRunGam(unittest.TestCase):
         mock_run.side_effect = PermissionError("Access is denied")
         with self.assertRaises(OSError):
             gam_runner.run_gam(r"C:\GAM7\gam.exe", ["info", "cros", "cros_sn", "ABC123"])
+
+
+class TestNoWindow(unittest.TestCase):
+
+    def test_windows_opens_no_console_window(self):
+        with mock.patch.object(gam_runner.os, "name", "nt"):
+            self.assertEqual(gam_runner._no_window(), {"creationflags": 0x08000000})
+        with mock.patch.object(gam_runner.os, "name", "posix"):
+            self.assertEqual(gam_runner._no_window(), {})
 
 
 class TestCheckGamAvailable(unittest.TestCase):

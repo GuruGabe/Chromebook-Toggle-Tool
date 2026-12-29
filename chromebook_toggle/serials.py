@@ -3,22 +3,18 @@
 # Script:   serials.py
 # Author:   Gabriel Clifton (built with Claude). Originally created for a K-12 Google Workspace and generalized for public sharing.
 # Created:  08-07-2026
-# Modified: 08-10-2026
+# Modified: 12-29-2026
 # Version:  1.1
 #
 # Purpose:
 #   Turns each of the tool's three input modes into the same shape: a
 #   deduped, order-preserving list of upper-cased serial numbers. Also
-#   writes that list back out to a temp CSV so Individual-entry mode can
-#   run through the exact same gam batch-csv command as CSV/Sheet mode.
+#   writes the temporary one-column CSV file the action runs from.
 #
 # Notes:
-#   CSV files are read tolerantly - "Serial" or "SerialNumber", any case -
-#   because this module gets a chance to normalize them locally before GAM
-#   ever sees them. Google Sheets do NOT go through this module's reader;
-#   GAM reads those directly (handled in a later task), which is why the
-#   Sheet's header must be exactly "Serial" - documented in README.txt and
-#   shown in the GUI (both later tasks), not enforced here.
+#   Files AND Google Sheets are read here, by the same code (new in 1.8: a
+#   sheet arrives as CSV text through GAM). The heading is matched whatever its
+#   capitals, and files saved by Excel in its older formats are understood.
 #
 #   read_csv_serials() raises ValueError (never a raw OSError/traceback)
 #   for every input-file problem it can hit: missing file, unreadable file,
@@ -38,8 +34,11 @@
 #   exception handling around the call site - an uncaught exception here
 #   would die silently while the GUI is stuck on a "Working..." screen.
 
+import codecs
 import csv
+import io
 import os
+import re
 import tempfile
 
 # Both header spellings this tool will recognize as "the serial number
@@ -79,136 +78,95 @@ def pick_serial_column(headers, preferred=""):
     return ""
 
 
+def _unique(values):
+    # Trims, capitalizes and removes repeats, keeping the first place of each.
+    return list(dict.fromkeys(value.strip().upper() for value in values if value.strip()))
+
+
 def parse_multiline_serials(text):
-    # Individual-entry mode's raw input: one serial per line, pasted or
-    # typed into a text box. splitlines() (rather than text.split("\n"))
-    # correctly handles files/pastes that use \r\n line endings too.
-    seen = set()
-    result = []
-    for line in text.splitlines():
-        # Strip surrounding whitespace (trailing spaces/tabs a user's paste
-        # can carry) and upper-case, since Chromebook serials are
-        # conventionally upper-alnum and GAM/Google's own reports return
-        # them upper-case - normalizing here means a serial typed in either
-        # case still matches the same device.
-        serial = line.strip().upper()
-        if not serial:
-            # Drop blank lines (including lines that were pure whitespace
-            # before stripping) rather than treating them as an empty
-            # "serial number".
-            continue
-        if serial not in seen:
-            # Keep first-seen order rather than sorting, so the order the
-            # admin typed/pasted serials in is preserved in any later
-            # per-serial gam output/log the admin has to cross-reference.
-            seen.add(serial)
-            result.append(serial)
-    return result
+    # Typed or pasted serials: one per line, or separated by commas, semicolons,
+    # tabs or spaces (a row copied out of a spreadsheet or an email). A serial
+    # number never contains any of those.
+    return _unique(re.split(r"[\s,;]+", text))
+
+
+def _file_text(csv_path):
+    # The text of a CSV file. Excel writes several kinds: "CSV UTF-8" starts with
+    # a mark, "Unicode Text" is UTF-16, and plain "CSV" uses the PC's own code
+    # page. The last one cannot fail, so it is the final choice.
+    try:
+        with open(csv_path, "rb") as handle:
+            data = handle.read()
+    except OSError as open_error:
+        raise ValueError("Could not open CSV file '{0}': {1}".format(csv_path, open_error)) from open_error
+    if data[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+        return data.decode("utf-16", errors="replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
+def _rows(text, source):
+    # The rows of CSV text, the heading row first. Excel uses semicolons in some
+    # countries and tabs in "Unicode Text"; whichever separator the heading row
+    # has most of is the one used. source is what error messages call the text.
+    first_line = next((line for line in text.splitlines() if line.strip()), "")
+    separator = max(",;\t", key=first_line.count)
+    try:
+        rows = [row for row in csv.reader(io.StringIO(text), delimiter=separator) if any(row)]
+    except csv.Error as read_error:
+        raise ValueError("Could not read {0}: {1}".format(source, read_error)) from read_error
+    if not rows:
+        raise ValueError("{0} has no header row".format(source))
+    return rows
+
+
+def headers_in_text(text, source):
+    # The column headings, for the list a person picks from.
+    return [name.strip() for name in _rows(text, source)[0] if name.strip()]
+
+
+def serials_in_text(text, source, column=None):
+    # The serial numbers in one column of CSV text. column is a heading, or None
+    # (or AUTO_COLUMN) to find the serial number column by its name.
+    rows = _rows(text, source)
+    headings = [name.strip() for name in rows[0]]
+    listed = ", ".join(name for name in headings if name)
+    if column and column.strip() and column != AUTO_COLUMN:
+        chosen = pick_serial_column(headings, column)
+        if _normalize_header(chosen) != _normalize_header(column) or not chosen:
+            # pick_serial_column falls back to any serial-like heading. That is
+            # right for a guess, not for a column a person asked for by name.
+            raise ValueError("{0} has no column named '{1}'. Its columns are: {2}".format(
+                source, column.strip(), listed))
+    else:
+        chosen = pick_serial_column(headings)
+        if not chosen:
+            raise ValueError(
+                '{0} must have a "Serial" or "SerialNumber" column header (or choose the '
+                "column that holds the serial numbers). Its columns are: {1}".format(source, listed))
+    place = headings.index(chosen)
+    # A short row (its last cells are empty) has no value there.
+    return _unique(row[place] for row in rows[1:] if len(row) > place)
+
+
+def _file_label(csv_path):
+    # What error messages call a file.
+    return "CSV file '{0}'".format(csv_path)
 
 
 def read_csv_headers(csv_path):
-    # The column names in a CSV's first row, in order (so the GUI can offer
-    # them in a dropdown). Raises ValueError, like read_csv_serials(), for a
-    # missing/unreadable/empty file.
-    try:
-        with open(csv_path, newline="", encoding="utf-8-sig") as handle:
-            reader = csv.reader(handle)
-            first = next(reader, None)
-    except OSError as open_error:
-        raise ValueError("Could not open CSV file '{0}': {1}".format(csv_path, open_error)) from open_error
-    except (csv.Error, UnicodeError) as read_error:
-        raise ValueError("Could not read CSV file '{0}': {1}".format(csv_path, read_error)) from read_error
-    if not first:
-        raise ValueError("CSV file '{0}' has no header row".format(csv_path))
-    return [name.strip() for name in first if name.strip()]
+    # The headings of a file, for the "Serial column" list.
+    return headers_in_text(_file_text(csv_path), _file_label(csv_path))
 
 
 def read_csv_serials(csv_path, column=None):
-    # column: the header of the column that holds the serials, chosen by the
-    # person; None or AUTO_COLUMN means "find the Serial / SerialNumber column
-    # automatically".
-    if column == AUTO_COLUMN or (column is not None and not column.strip()):
-        column = None
-    try:
-        # utf-8-sig quietly handles a leading byte-order-mark, which Excel
-        # adds to CSVs it saves - without this, the first header cell would
-        # come through with 3 stray BOM bytes glued to the front of
-        # "Serial" and silently fail to match any entry in
-        # _SERIAL_HEADER_NAMES.
-        csv_file = open(csv_path, newline="", encoding="utf-8-sig")
-    except OSError as open_error:
-        # Covers a missing file (typo'd path, stale browse-dialog result)
-        # as well as a file that exists but cannot be read (locked by
-        # another program, permissions issue). Re-raised as ValueError,
-        # matching every other failure mode in this function, so the GUI
-        # (a later task) only has to catch one exception type from this
-        # call.
-        raise ValueError(
-            "Could not open CSV file '{0}': {1}".format(csv_path, open_error)
-        ) from open_error
-
-    try:
-        reader = csv.DictReader(csv_file)
-        if reader.fieldnames is None:
-            # A completely empty file (zero bytes) has no header row at
-            # all - DictReader leaves fieldnames as None rather than
-            # raising, so this has to be checked explicitly.
-            raise ValueError("CSV file '{0}' has no header row".format(csv_path))
-
-        # Find whichever accepted header spelling is present, comparing
-        # case-insensitively (and with stray whitespace stripped) so
-        # "Serial", "SERIAL", " Serial ", and "SerialNumber" all match.
-        column_name = None
-        if column is not None:
-            # The person picked a column: use exactly that one (ignoring case
-            # and stray spaces) - never guess a different one.
-            for name in reader.fieldnames:
-                if name.strip().lower() == column.strip().lower():
-                    column_name = name
-                    break
-            if column_name is None:
-                raise ValueError(
-                    "CSV file '{0}' has no column named '{1}'. Its columns are: {2}".format(
-                        csv_path, column, ", ".join(n.strip() for n in reader.fieldnames))
-                )
-        else:
-            column_name = pick_serial_column(reader.fieldnames) or None
-        if column_name is None:
-            raise ValueError(
-                'CSV file \'{0}\' must have a "Serial" or "SerialNumber" '
-                "column header (or choose the column that holds the serial "
-                "numbers). Its columns are: {1}".format(
-                    csv_path, ", ".join(n.strip() for n in reader.fieldnames))
-            )
-
-        seen = set()
-        result = []
-        for row in reader:
-            # .get(column_name) can legitimately be None if a data row has
-            # fewer columns than the header row (a ragged/hand-edited
-            # CSV); "or \"\"" turns that into an empty string so
-            # .strip().upper() below never blows up on None.
-            raw_value = row.get(column_name) or ""
-            serial = raw_value.strip().upper()
-            if not serial:
-                # Drop blank cells in the serial column rather than
-                # treating them as an empty "serial number".
-                continue
-            if serial not in seen:
-                # Keep first-seen order, same reasoning as
-                # parse_multiline_serials() above.
-                seen.add(serial)
-                result.append(serial)
-        return result
-    finally:
-        # Always close the file handle, whether reading succeeded, raised
-        # a ValueError we constructed above, or raised something
-        # unexpected (e.g. csv.Error on a genuinely malformed row) that we
-        # deliberately let propagate as-is.
-        csv_file.close()
+    # The serial numbers in a file. ValueError for anything that is wrong.
+    return serials_in_text(_file_text(csv_path), _file_label(csv_path), column)
 
 
-def write_temp_serial_csv(serial_list):
+def write_temp_serial_csv(serial_list, heading="Serial"):
     try:
         # delete=False because the caller (the gam subprocess, wired up in
         # a later task) needs to open this file by path after we close it
@@ -235,7 +193,7 @@ def write_temp_serial_csv(serial_list):
         # Same header GAM expects on the CSV/Sheet-mode path, so Individual
         # -entry mode can be handed to the identical gam batch-csv command
         # (wired up in a later task) without any special-casing.
-        writer.writerow(["Serial"])
+        writer.writerow([heading])
         for serial in serial_list:
             # The file was opened with encoding="ascii" (see below), so
             # writerow() raises UnicodeEncodeError the moment it hits a

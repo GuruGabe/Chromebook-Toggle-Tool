@@ -12,7 +12,7 @@
 # place a real gam.exe call would happen, so subprocess.run is mocked out
 # here too rather than ever touching a real gam.exe.
 #
-# The other five wrappers (parse_lookup_or_none, build_review_or_none,
+# The other four wrappers (build_review_or_none,
 # build_results_or_none, write_log_or_warning, write_temp_csv_or_none) wrap
 # pure functions with no subprocess involved, so their tests simply supply
 # input that is known (from Tasks 5-7's own test suites) to succeed or to
@@ -62,24 +62,6 @@ class TestRunGamOrNone(unittest.TestCase):
         self.assertIsNotNone(error)
         self.assertIn("Could not run gam.exe", error)
         self.assertIn("Access is denied", error)
-
-
-class TestParseLookupOrNone(unittest.TestCase):
-
-    def test_success_returns_parsed_dict_and_no_error(self):
-        raw_text = '{"serialNumber": "ABC123", "status": "ACTIVE"}'
-        looked_up, error = gam_calls.parse_lookup_or_none(raw_text)
-        self.assertIsNone(error)
-        self.assertEqual(looked_up["ABC123"]["status"], "ACTIVE")
-
-    def test_malformed_json_is_caught_and_returns_none_with_message(self):
-        # device_lookup.parse_lookup_json() raises ValueError on malformed
-        # JSON - this happens for real if gam.exe prints a plain-text
-        # error to stdout instead of the expected formatjson output.
-        looked_up, error = gam_calls.parse_lookup_or_none("gam: error, not JSON at all")
-        self.assertIsNone(looked_up)
-        self.assertIsNotNone(error)
-        self.assertIn("Could not understand gam's device lookup output", error)
 
 
 class TestBuildReviewOrNone(unittest.TestCase):

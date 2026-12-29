@@ -103,6 +103,19 @@ class TestWriteLog(unittest.TestCase):
             with self.assertRaises(UnicodeEncodeError):
                 logging_util.write_log(log_dir, "disable", results)
 
+    def test_two_runs_in_one_second_keep_both_logs(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            results = [ResultRow("ABC123", "ACTIVE", "DISABLED", True)]
+            paths = {logging_util.write_log(tmp_dir, "disable", results) for _ in range(3)}
+            self.assertEqual(len(paths), 3)
+            self.assertEqual(len(os.listdir(tmp_dir)), 3)
+
+    def test_a_device_that_could_not_be_checked_is_logged_as_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = logging_util.write_log(tmp_dir, "disable", [ResultRow("ABC123", "ACTIVE", None, None)])
+            with open(path, newline="", encoding="ascii") as f:
+                self.assertEqual(list(csv.reader(f))[1][:5], ["ABC123", "disable", "ACTIVE", "", "UNKNOWN"])
+
     def test_makedirs_succeeds_when_log_dir_already_exists(self):
         # os.makedirs(..., exist_ok=True) must not raise (and write_log()
         # must still succeed) on a second run against a Logs folder a

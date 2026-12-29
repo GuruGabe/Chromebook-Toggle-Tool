@@ -3,7 +3,7 @@
 # Script:   logging_util.py
 # Author:   Gabriel Clifton (built with Claude). Originally created for a K-12 Google Workspace and generalized for public sharing.
 # Created:  08-10-2026
-# Modified: 08-10-2026
+# Modified: 12-29-2026
 # Version:  1.0
 #
 # Purpose:
@@ -107,6 +107,22 @@ import csv
 import datetime
 import os
 
+from . import workflow
+
+
+def _open_new(log_path):
+    # Opens a log file that does not exist yet. Two runs in the same second
+    # would get the same name, so the second one gets _2 (and so on) instead of
+    # replacing the first one's record. Mode "x" fails if the file exists.
+    stem, ending = os.path.splitext(log_path)
+    number = 1
+    while True:
+        path = log_path if number == 1 else "%s_%d%s" % (stem, number, ending)
+        try:
+            return open(path, "x", newline="", encoding="ascii")
+        except FileExistsError:
+            number += 1
+
 
 def write_log(log_dir, action, results):
     # os.makedirs(..., exist_ok=True) creates log_dir (and any missing
@@ -152,7 +168,8 @@ def write_log(log_dir, action, results):
     # newline="" is the standard csv module requirement on Windows - it
     # stops the csv module's own line terminator from being doubled up
     # with the platform's own newline translation.
-    with open(log_path, "w", newline="", encoding="ascii") as log_file:
+    with _open_new(log_path) as log_file:
+        log_path = log_file.name
         writer = csv.writer(log_file)
 
         # Header row - column order here must match the order every data
@@ -163,7 +180,7 @@ def write_log(log_dir, action, results):
             # Turn the ResultRow.success bool into the human-readable text
             # an IT admin scanning the CSV in Excel actually wants to see,
             # rather than a raw True/False.
-            result_text = "SUCCESS" if row.success else "FAILED"
+            result_text = workflow.result_word(row)
 
             # previous_status/new_status can legitimately be None (see
             # workflow.py's ResultRow and build_results() - e.g. new_status

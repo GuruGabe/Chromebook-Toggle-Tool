@@ -17,18 +17,8 @@ class TestCommandBuilders(unittest.TestCase):
         # mistake cannot make this test pass.
         self.assertEqual(args, [
             "csv", r"C:\temp\serials.csv",
-            "gam", "update", "cros", "cros_sn", "~Serial",
+            "gam", "update", "cros", "~DeviceId",
             "action", "deprovision_retiring_device",
-            "acknowledge_device_touch_requirement",
-        ])
-
-    def test_sheet_deprovision_command_has_the_acknowledgement_after_the_action(self):
-        args = gam_runner.build_gsheet_action_args(
-            "admin@example.com", "FILEID", "7", "deprovision_same_model_replace")
-        self.assertEqual(args, [
-            "csv", "gsheet", "admin@example.com", "id:FILEID", "id:7",
-            "gam", "update", "cros", "cros_sn", "~serialNumber",
-            "action", "deprovision_same_model_replace",
             "acknowledge_device_touch_requirement",
         ])
 
@@ -37,9 +27,7 @@ class TestCommandBuilders(unittest.TestCase):
         for action in ("disable", "reenable"):
             csv_args = gam_runner.build_csv_action_args("f.csv", action)
             self.assertEqual(csv_args[-2:], ["action", action])
-            sheet_args = gam_runner.build_gsheet_action_args("a@example.com", "F", "0", action)
-            self.assertEqual(sheet_args[-2:], ["action", action])
-            self.assertNotIn("acknowledge_device_touch_requirement", csv_args + sheet_args)
+            self.assertNotIn("acknowledge_device_touch_requirement", csv_args)
 
     def test_every_deprovision_reason_gets_the_flag(self):
         from chromebook_toggle import actions
