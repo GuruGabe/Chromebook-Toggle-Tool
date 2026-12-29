@@ -92,6 +92,15 @@ class TestExactDevices(Base):
         self.act(rows)
         self.assertEqual(fake.acted_on, [])
 
+    def test_a_serial_number_excel_turned_into_a_number_is_explained(self):
+        fake = self.gam([["id1", "123456789012", "ACTIVE"]])
+        for value in ("1.23457E+11", "5E+12345"):
+            rows = self.review([value])
+            self.assertFalse(rows[0].will_process)
+            self.assertIn("Excel", rows[0].skip_reason)
+        self.assertEqual(device_jobs.serial_problem("5E12345"), "")     # a real one
+        self.assertEqual(fake.acted_on, [])
+
     def test_a_serial_that_begins_another_serial_changes_only_itself(self):
         # Both are real, complete serials; one happens to start the other.
         fake = self.gam([["id1", "ABC123", "ACTIVE"], ["id2", "ABC1234", "ACTIVE"]])

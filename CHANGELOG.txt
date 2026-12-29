@@ -202,6 +202,8 @@ CHANGELOG - Chromebook Toggle Tool
   - NEW: the review table shows asset ID, location, user and organizational
     unit, and lists serials that cannot be used first. Serials that look cut off
     are pointed out.
+  - NEW: a serial that Excel turned into a number (1.23E+11) is named as such,
+    with what to do: make the column Text and enter it again.
   - FIXED: when GAM stopped with an error or ran out of time, the tool went back
     to the first screen without saying which devices had already changed, and
     wrote no log. Now the devices are always checked, shown and logged.

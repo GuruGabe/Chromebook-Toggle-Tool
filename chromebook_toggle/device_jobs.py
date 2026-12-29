@@ -62,6 +62,10 @@ SHORTEST_SERIAL = 5
 # by GAM as two serial numbers.
 _SERIAL_SHAPE = re.compile(r"[A-Z0-9][A-Z0-9._/-]*\Z")
 
+# What Excel makes of a long serial number (or one like 5E12345) when the column
+# is not Text: 1.23457E+11. The rest of the serial number is gone.
+_EXCEL_NUMBER = re.compile(r"\d(\.\d+)?E\+\d+\Z")
+
 
 # What GAM prints for a device it could not change (checked live):
 #   CrOS Device: <device ID>, Disable Failed: Device not found.
@@ -111,6 +115,8 @@ def _gam_error_text(result):
 
 def serial_problem(serial):
     # Why a value cannot be a serial number, or "" when it looks like one.
+    if _EXCEL_NUMBER.match(serial):
+        return "Changed by Excel - make the column Text, enter it again"
     if not _SERIAL_SHAPE.match(serial):
         return "Not a serial number (space or odd character)"
     if len(serial) < SHORTEST_SERIAL:
