@@ -202,8 +202,9 @@ Nothing else is done to a Chromebook, a user account, or an OU.
       macOS    /Library/Preferences/com.gurugabe.chromebooktoggle.plist
                key AllowDeprovision (boolean)
       Linux    /etc/chromebooktoggle/policy.ini  [Settings] allow_deprovision
-    A value that is not clearly yes/no is ignored, so a typo can never switch
-    Deprovision on. Help > About shows whether the setting came from the
+    If the policy is there but is not clearly yes/no, or cannot be read,
+    Deprovision stays off, whatever settings.ini says; --deprovision-status
+    then says why. Help > About shows whether the setting came from the
     machine policy or settings.ini.
 
   RENEWING GAM'S SIGN-IN (no command line needed)

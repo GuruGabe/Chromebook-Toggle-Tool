@@ -87,7 +87,11 @@ class TestWindowsBackend(unittest.TestCase):
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, self.path, 0,
                                 winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY) as key:
             winreg.SetValueEx(key, policy.WIN_VALUE, 0, winreg.REG_SZ, "yess")
-        self.assertIsNone(self.backend.get())
+        with self.assertRaises(policy.PolicyError):
+            self.backend.get()
+        self.assertIs(policy.read_policy(self.backend), False)
+        self.backend.set(True)                    # setting it again repairs it
+        self.assertIs(self.backend.get(), True)
 
     def test_the_real_machine_policy_can_be_read(self):
         # Read-only: whatever this PC's policy is, reading never raises.
@@ -125,7 +129,7 @@ class TestMacBackend(unittest.TestCase):
             handle.write(b"not a plist at all")
         with self.assertRaises(policy.PolicyError):
             self.backend.get()
-        self.assertIsNone(policy.read_policy(self.backend))
+        self.assertIs(policy.read_policy(self.backend), False)
 
 
 class TestLinuxBackend(unittest.TestCase):
@@ -150,6 +154,25 @@ class TestLinuxBackend(unittest.TestCase):
             handle.write("[Settings]\nallow_deprovision = yes\n")
         self.assertIs(self.backend.get(), True)
 
+    def test_a_file_that_is_there_but_unusable_means_off(self):
+        os.makedirs(os.path.dirname(self.path))
+        for text in ("[Settings]\nallow_deprovision = of\n", "[Settings]\nallow_deprovision = 5%\n",
+                     "allow_deprovision = off\n", "[Settings]\nallow_deprovision =\n"):
+            with open(self.path, "w") as handle:
+                handle.write(text)
+            with self.assertRaises(policy.PolicyError, msg=text):
+                self.backend.get()
+            self.assertIs(policy.read_policy(self.backend), False, text)
+        with open(self.path, "w") as handle:      # other settings only = no policy
+            handle.write("[Settings]\nsomething = else\n")
+        self.assertIsNone(self.backend.get())
+
+    def test_a_file_that_may_not_be_read_means_off(self):
+        os.makedirs(self.path)                    # a folder in its place cannot be opened
+        with self.assertRaises(policy.PolicyError):
+            self.backend.get()
+        self.assertIs(policy.read_policy(self.backend), False)
+
 
 class TestApplyToSettings(unittest.TestCase):
     def test_no_policy_leaves_settings_ini_in_charge(self):
@@ -173,9 +196,13 @@ class TestApplyToSettings(unittest.TestCase):
         class Broken(object):
             def get(self):
                 raise RuntimeError("boom")
-        settings = dict(config.default_settings())
-        policy.apply_to_settings(settings, Broken())
-        self.assertFalse(settings["allow_deprovision"])
+        for from_ini in (False, True):            # settings.ini must not undo the policy
+            settings = dict(config.default_settings(), allow_deprovision=from_ini)
+            policy.apply_to_settings(settings, Broken())
+            self.assertFalse(settings["allow_deprovision"])
+            self.assertIn("could not be read", settings["deprovision_source"])
+        self.assertIn("could not be read", policy.status_text(Broken(), "linux"))
+        self.assertIn("boom", policy.status_text(Broken(), "linux"))
 
 
 class TestCli(unittest.TestCase):

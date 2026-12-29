@@ -224,5 +224,9 @@ CHANGELOG - Chromebook Toggle Tool
     stopped GAM half-way.
   - NEW: closing the window while devices are being changed asks first.
   - Two runs in the same second no longer overwrite each other's log file.
+  - SAFETY FIX: when the administrator's Deprovision policy was there but could
+    not be read (a typo, a damaged file, no permission), settings.ini decided.
+    A user who can edit that file could have switched Deprovision on. It is now
+    OFF until the policy is set again, and --deprovision-status says why.
   - NEW: SECURITY.md says how to report a security problem privately.
 ================================================================================

@@ -315,8 +315,9 @@ turns it on. Any one of these works:
 
   A policy **overrides** `settings.ini`, and only administrators can write it
   (the per-user registry is deliberately not used, since any user could change
-  it). A value that is not clearly yes or no is ignored, so a typo can never
-  switch Deprovision on.
+  it). If the policy is there but is not clearly yes or no, or cannot be read,
+  Deprovision stays off, whatever `settings.ini` says. `--deprovision-status`
+  then says why.
 - **`settings.ini`:** open it and set `allow_deprovision = true` (off =
   `false`). This is what the policy overrides.
 

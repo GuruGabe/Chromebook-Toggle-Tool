@@ -3,8 +3,8 @@
 # Script:   policy.py
 # Author:   Gabriel Clifton (built with Claude). Originally created for a K-12 Google Workspace and generalized for public sharing.
 # Created:  11-11-2026
-# Modified: 11-11-2026
-# Version:  1.0
+# Modified: 12-29-2026
+# Version:  1.1
 #
 # Purpose:
 #   Lets an ADMINISTRATOR turn the permanent Deprovision action on or off after
@@ -32,6 +32,10 @@
 #   (per-user registry) is deliberately NOT used: a standard user can write
 #   there, which would let anybody switch the permanent action on.
 #
+#   A policy that is THERE but cannot be read (damaged file, no permission, a
+#   word that is not yes or no) turns Deprovision OFF. Falling back to
+#   settings.ini would let a user's own file undo the administrator's "off".
+#
 # Notes:
 #   Each platform's storage is a small "backend" class with the same three
 #   methods (get / set / clear). They take their location as a parameter so the
@@ -54,6 +58,7 @@ _FALSE_WORDS = ("0", "no", "false", "off")
 
 SOURCE_POLICY = "machine policy"
 SOURCE_SETTINGS = "settings.ini"
+SOURCE_UNREADABLE = "the machine policy, which could not be read, so it stays off"
 
 
 class PolicyError(Exception):
@@ -67,8 +72,7 @@ class PolicyPermissionError(PolicyError):
 
 
 def _as_bool(value):
-    # Registry/plist/ini value -> True / False / None (not a recognisable yes/no,
-    # which is treated as "no policy set" so a typo can never switch it ON).
+    # Registry/plist/ini value -> True / False / None (not a recognisable yes/no).
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -80,6 +84,15 @@ def _as_bool(value):
         if word in _FALSE_WORDS:
             return False
     return None
+
+
+def _policy_value(value):
+    # The value found in the policy -> True / False. Anything else is an error: the
+    # administrator set SOMETHING, so it must not count as "no policy".
+    answer = _as_bool(value)
+    if answer is None:
+        raise PolicyError("The machine policy has a value that is not yes or no: %r" % (value,))
+    return answer
 
 
 # ---- Windows registry ----------------------------------------------------------
@@ -97,7 +110,7 @@ class WindowsBackend(object):
         try:
             with winreg.OpenKey(self._root(winreg), self.key_path, 0,
                                 winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
-                return _as_bool(winreg.QueryValueEx(key, self.value_name)[0])
+                return _policy_value(winreg.QueryValueEx(key, self.value_name)[0])
         except FileNotFoundError:
             return None
         except OSError as error:
@@ -153,7 +166,8 @@ class MacBackend(object):
             raise PolicyError("Could not write %s: %s" % (self.path, error)) from error
 
     def get(self):
-        return _as_bool(self._load().get(self.key))
+        data = self._load()
+        return _policy_value(data[self.key]) if self.key in data else None
 
     def set(self, value):
         data = self._load()
@@ -173,15 +187,26 @@ class LinuxBackend(object):
         self.path = path
 
     def _parser(self):
+        # The file is opened here because parser.read() skips a file it may not
+        # read without a word, and that would look like "no policy".
         parser = configparser.ConfigParser()
         try:
-            parser.read(self.path, encoding="ascii")
+            with open(self.path, encoding="ascii") as handle:
+                parser.read_file(handle)
+        except FileNotFoundError:
+            return parser
         except (configparser.Error, UnicodeError, OSError) as error:
             raise PolicyError("Could not read %s: %s" % (self.path, error)) from error
         return parser
 
     def get(self):
-        return _as_bool(self._parser().get("Settings", "allow_deprovision", fallback=None))
+        parser = self._parser()
+        if not parser.has_option("Settings", "allow_deprovision"):
+            return None
+        try:
+            return _policy_value(parser.get("Settings", "allow_deprovision"))
+        except configparser.Error as error:      # e.g. a stray % sign in the value
+            raise PolicyError("Could not read %s: %s" % (self.path, error)) from error
 
     def _save(self, parser):
         try:
@@ -227,28 +252,31 @@ def describe_location(system=None):
     return LINUX_FILE + "  (allow_deprovision)"
 
 
-def read_policy(backend=None):
-    # True / False when a policy is set, None when not. A problem reading it
-    # counts as "not set" (the program must still start); the Deprovision
-    # switch then falls back to settings.ini, which defaults to OFF.
+def check_policy(backend=None):
+    # -> (value, problem). value: True / False when a policy is set, None when not.
+    # A policy that cannot be read is (False, why): the program must still start,
+    # and the safe answer for a permanent action is OFF.
     try:
-        return (backend or default_backend()).get()
-    except PolicyError:
-        return None
-    except Exception:  # last resort: never let a policy problem stop the app starting
-        return None
+        return (backend or default_backend()).get(), ""
+    except Exception as error:  # last resort: never let a policy problem stop the app starting
+        return False, str(error) or type(error).__name__
+
+
+def read_policy(backend=None):
+    # True / False when a policy is set (False also when it cannot be read), else None.
+    return check_policy(backend)[0]
 
 
 def apply_to_settings(settings, backend=None):
     # Lays the policy over the settings read from settings.ini: when a policy is
     # set it wins, and settings["deprovision_source"] says where the answer came
     # from. Returns the same dict.
-    value = read_policy(backend)
+    value, problem = check_policy(backend)
     if value is None:
         settings["deprovision_source"] = SOURCE_SETTINGS
     else:
         settings["allow_deprovision"] = value
-        settings["deprovision_source"] = SOURCE_POLICY
+        settings["deprovision_source"] = SOURCE_UNREADABLE if problem else SOURCE_POLICY
     return settings
 
 
@@ -270,8 +298,12 @@ def _usage():
 
 
 def status_text(backend=None, system=None, settings_value=None):
-    value = read_policy(backend)
+    value, problem = check_policy(backend)
     where = describe_location(system)
+    if problem:
+        return ("Deprovision is OFF because the machine policy could not be read (%s).\n%s\n"
+                "Set it again with --set-deprovision on or off, or remove it with "
+                "--set-deprovision clear." % (where, problem))
     if value is None:
         extra = "" if settings_value is None else (
             " settings.ini currently says: %s." % ("on" if settings_value else "off"))

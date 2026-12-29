@@ -16,6 +16,7 @@
 - Deprovision can be changed after install with `--set-deprovision on|off|clear`
   (`policy.py`): machine-wide policy (HKLM\SOFTWARE\Policies\ChromebookToggle,
   macOS plist, /etc file) that overrides settings.ini; Windows self-elevates.
+  A policy that is there but cannot be read means OFF, never settings.ini (v1.8).
 - GAM sign-in window (`gam_signin.py`, `signin_ui.py`): GAM menu; runs
   `gam oauth update` / `oauth create` in GAM's own window and reads
   `gam oauth info`, so people without a command line can renew GAM's sign-in.
