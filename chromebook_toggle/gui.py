@@ -538,6 +538,7 @@ class ChromebookToggleApp(tk.Frame):
                 "allow_deprovision = true in:\n" + self.settings_path + ")")
             return
 
+        note = ""                               # about rows without a serial number
         try:
             if mode == "individual":
                 # parse_multiline_serials() never raises - blank lines are
@@ -555,6 +556,7 @@ class ChromebookToggleApp(tk.Frame):
                 # header) - caught below with one clear message regardless
                 # of which of those it was, per serials.py's own docstring.
                 serial_list = serials.read_csv_serials(path, self.csv_column_var.get())
+                note = serials.csv_row_note(path, self.csv_column_var.get())
             else:
                 sheet_url_text = self.sheet_url_var.get().strip()
                 if not sheet_url_text:
@@ -591,7 +593,7 @@ class ChromebookToggleApp(tk.Frame):
         if mode == "sheet":
             self._run_in_background(lambda: self._read_sheet_then_review(sheet, action))
         else:
-            self._run_in_background(lambda: self._do_lookup_and_show_review(serial_list, action))
+            self._run_in_background(lambda: self._do_lookup_and_show_review(serial_list, action, note))
 
     # ------------------------------------------------------------------
     # Background thread: (Google Sheet ->) lookup -> review screen. The work
@@ -610,6 +612,7 @@ class ChromebookToggleApp(tk.Frame):
                     column = serials.pick_serial_column(
                         serials.headers_in_text(text, "The Google Sheet"), column) or column
                 serial_list = serials.serials_in_text(text, "The Google Sheet", column)
+                note = serials.row_note(text, "The Google Sheet", column)
                 if not serial_list:
                     error = "The column '%s' of the Google Sheet has no serial numbers in it." % column
             except ValueError as problem:
@@ -617,9 +620,9 @@ class ChromebookToggleApp(tk.Frame):
         if error:
             self._show_error_and_return_to_input(error)
             return
-        self._do_lookup_and_show_review(serial_list, action)
+        self._do_lookup_and_show_review(serial_list, action, note)
 
-    def _do_lookup_and_show_review(self, serial_list, action):
+    def _do_lookup_and_show_review(self, serial_list, action, note=""):
         found = device_jobs.look_up(self.settings["gam_path"], serial_list, self._report_progress)
         if found.warnings and not found.devices:
             # Nothing could be looked up at all: a sign-in or settings problem.
@@ -631,7 +634,8 @@ class ChromebookToggleApp(tk.Frame):
             return
         # Marshal the screen change back onto the main thread - tkinter
         # widgets must only ever be created/changed from the main thread.
-        self.root.after(0, lambda: self._show_review_screen(review_rows, action, found.warnings))
+        notes = ([note] if note else []) + found.warnings
+        self.root.after(0, lambda: self._show_review_screen(review_rows, action, notes))
 
     def _report_progress(self, done, total):
         # Called from a background thread after each batch.

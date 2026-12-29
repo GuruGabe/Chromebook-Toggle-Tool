@@ -127,8 +127,9 @@ def headers_in_text(text, source):
     return [name.strip() for name in _rows(text, source)[0] if name.strip()]
 
 
-def serials_in_text(text, source, column=None):
-    # The serial numbers in one column of CSV text. column is a heading, or None
+def _serial_cells(text, source, column):
+    # One column of CSV text, a cell for each row that has something in it.
+    # Raises ValueError when there is no such column. column is a heading, or None
     # (or AUTO_COLUMN) to find the serial number column by its name.
     rows = _rows(text, source)
     headings = [name.strip() for name in rows[0]]
@@ -148,7 +149,28 @@ def serials_in_text(text, source, column=None):
                 "column that holds the serial numbers). Its columns are: {1}".format(source, listed))
     place = headings.index(chosen)
     # A short row (its last cells are empty) has no value there.
-    return _unique(row[place] for row in rows[1:] if len(row) > place)
+    return [row[place].strip() if len(row) > place else ""
+            for row in rows[1:] if any(cell.strip() for cell in row)]
+
+
+def serials_in_text(text, source, column=None):
+    # The serial numbers in one column of CSV text (see _serial_cells).
+    return _unique(_serial_cells(text, source, column))
+
+
+def row_note(text, source, column=None):
+    # What a person should know about rows that do not become a device of their
+    # own: "" or one line for the review screen. Without it a list of 30 devices
+    # with 2 empty serial numbers simply shows 28.
+    cells = _serial_cells(text, source, column)
+    empty = sum(1 for cell in cells if not cell)
+    repeats = len(cells) - empty - len(_unique(cells))
+    parts = []
+    if empty:
+        parts.append("%d row(s) have no serial number, so those devices are NOT in this list" % empty)
+    if repeats:
+        parts.append("%d row(s) repeat a serial number and are listed once" % repeats)
+    return "%s: %s." % (source, "; ".join(parts)) if parts else ""
 
 
 def _file_label(csv_path):
@@ -164,6 +186,11 @@ def read_csv_headers(csv_path):
 def read_csv_serials(csv_path, column=None):
     # The serial numbers in a file. ValueError for anything that is wrong.
     return serials_in_text(_file_text(csv_path), _file_label(csv_path), column)
+
+
+def csv_row_note(csv_path, column=None):
+    # row_note() for a file. Call it after read_csv_serials() worked.
+    return row_note(_file_text(csv_path), "The CSV file", column)
 
 
 def write_temp_serial_csv(serial_list, heading="Serial"):

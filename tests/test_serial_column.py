@@ -28,6 +28,13 @@ class TestSheetText(unittest.TestCase):
         self.assertIn("The sheet has no column named 'Old Serials'", str(caught.exception))
         self.assertIn("Asset Tag, Serial Number, Room", str(caught.exception))
 
+    def test_rows_that_are_left_out_are_counted(self):
+        note = serials.row_note(self.SHEET, "The sheet")
+        self.assertIn("1 row(s) have no serial number", note)        # asset tag 2
+        self.assertIn("1 row(s) repeat a serial number", note)       # aaa111 and AAA111
+        self.assertEqual(serials.row_note("Serial,Room\r\nA1,1\r\n,\r\n , \r\nB2\r\n", "The sheet"), "")
+        self.assertIn("2 row(s) have no serial number", serials.row_note("Room,Serial\r\n1,A1\r\n2\r\n3,\r\n", "x"))
+
     def test_blank_text_is_an_error_not_an_empty_list(self):
         with self.assertRaises(ValueError):
             serials.serials_in_text("", "The sheet")
